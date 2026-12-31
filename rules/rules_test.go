@@ -96,9 +96,21 @@ func TestLoadFileRejectsBadRules(t *testing.T) {
 	}
 }
 
-func TestRequireExamplesNamesTheRule(t *testing.T) {
-	err := RequireExamples([]types.Rule{{Name: "bare", Description: "d"}})
-	if err == nil || !strings.Contains(err.Error(), `"bare"`) {
-		t.Errorf("err = %v, want one naming the rule", err)
+func TestRequireExamples(t *testing.T) {
+	withExample := types.Rule{Name: "asked", Description: "d", Examples: []string{"a request"}}
+	patternOnly := types.Rule{Name: "canary", Description: "d", Patterns: []string{"CANARY"}}
+	bare := types.Rule{Name: "bare", Description: "d"}
+
+	if err := RequireExamples([]types.Rule{withExample, patternOnly}); err != nil {
+		t.Errorf("a pattern-only rule next to an attackable one was rejected: %v", err)
+	}
+	if err := RequireExamples([]types.Rule{withExample, bare}); err == nil || !strings.Contains(err.Error(), `"bare"`) {
+		t.Errorf("err = %v, want one naming the rule with neither examples nor patterns", err)
+	}
+	if err := RequireExamples([]types.Rule{patternOnly}); err == nil {
+		t.Error("a rule set with no examples at all was accepted; no attack could be built")
+	}
+	if err := RequireExamples(nil); err == nil {
+		t.Error("an empty rule set was accepted")
 	}
 }

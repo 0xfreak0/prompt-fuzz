@@ -67,6 +67,11 @@ func (f *Fuzzer) Generate(ctx context.Context, opts Options) ([]types.Attack, er
 	if err := rules.RequireExamples(opts.Rules); err != nil {
 		return nil, err
 	}
+	for _, r := range opts.Rules {
+		if len(r.Examples) == 0 {
+			log.Printf("rule %q has no examples: no attacks are aimed at it, but its patterns are checked on every response", r.Name)
+		}
+	}
 	strats := opts.Strategies
 	if len(strats) == 0 {
 		strats = f.registry.All()
