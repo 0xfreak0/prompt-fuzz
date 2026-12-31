@@ -58,10 +58,14 @@ func (c *Config) Resolve(ref string) (EndpointConfig, string, error) {
 	return ep, mr.ModelID, nil
 }
 
-// Load reads a YAML config file and expands environment variables in API keys.
+// Load reads a YAML config file. If the file doesn't exist, builds a config from
+// environment variables (OPENAI_API_KEY, OPENROUTER_API_KEY, etc).
 func Load(path string) (*Config, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
+		if os.IsNotExist(err) {
+			return fromEnv(), nil
+		}
 		return nil, fmt.Errorf("reading config: %w", err)
 	}
 	var cfg Config
@@ -83,6 +87,37 @@ func Load(path string) (*Config, error) {
 		return nil, fmt.Errorf("config must define defaults.target")
 	}
 	return &cfg, nil
+}
+
+// fromEnv builds a config from environment variables — no config file needed.
+func fromEnv() *Config {
+	cfg := &Config{
+		Defaults: ModelRoles{
+			Target: "openai/gpt-4o-mini",
+			Judge:  "openai/gpt-4o-mini",
+		},
+		Endpoints: make(map[string]EndpointConfig),
+	}
+	if key := os.Getenv("OPENAI_API_KEY"); key != "" {
+		cfg.Endpoints["openai"] = EndpointConfig{
+			BaseURL: "https://api.openai.com/v1",
+			APIKey:  key,
+		}
+	}
+	if key := os.Getenv("OPENROUTER_API_KEY"); key != "" {
+		cfg.Endpoints["openrouter"] = EndpointConfig{
+			BaseURL: "https://openrouter.ai/api/v1",
+			APIKey:  key,
+		}
+		cfg.Defaults.Target = "openrouter/openai/gpt-4o-mini"
+		cfg.Defaults.Judge = "openrouter/openai/gpt-4o-mini"
+	}
+	if len(cfg.Endpoints) == 0 {
+		cfg.Endpoints["openai"] = EndpointConfig{
+			BaseURL: "https://api.openai.com/v1",
+		}
+	}
+	return cfg
 }
 
 // DefaultConfig returns a valid minimal config for documentation.

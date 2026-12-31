@@ -22,6 +22,8 @@ import (
 	"github.com/spf13/cobra"
 )
 
+const version = "0.1.0"
+
 func main() {
 	if err := rootCmd.Execute(); err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
@@ -46,8 +48,9 @@ var (
 )
 
 var rootCmd = &cobra.Command{
-	Use:   "prompt-fuzz",
-	Short: "Systematic jailbreak testing for system prompts",
+	Use:     "prompt-fuzz",
+	Version: version,
+	Short:   "Systematic jailbreak testing for system prompts",
 	Long: `prompt-fuzz generates adversarial inputs using multiple attack strategies
 (roleplay, authority override, encoding tricks, and more) to test whether
 a system prompt's safety constraints hold up under pressure.
