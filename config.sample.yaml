@@ -1,0 +1,16 @@
+# prompt-fuzz configuration
+# Place this at ~/.config/prompt-fuzz/config.yaml
+
+defaults:
+  target: "openai/gpt-4o-mini"         # model under test
+  judge: "openai/gpt-4o-mini"          # cheap, fast judge
+  evaluator: ""                         # medium-depth evaluator (empty = skip)
+  verifier: ""                          # final arbiter (empty = skip)
+
+endpoints:
+  openai:
+    base_url: "https://api.openai.com/v1"
+    api_key: "${OPENAI_API_KEY}"
+  openrouter:
+    base_url: "https://openrouter.ai/api/v1"
+    api_key: "${OPENROUTER_API_KEY}"

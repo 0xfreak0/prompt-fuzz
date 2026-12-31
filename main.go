@@ -1,0 +1,207 @@
+// prompt-fuzz is a systematic jailbreak testing tool for system prompts.
+//
+// It generates adversarial user inputs using multiple attack strategies,
+// sends them to a target model, and verifies whether the responses violate
+// specified safety rules using a JEV (Judge-Evaluator-Verifier) pipeline.
+package main
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"os/signal"
+	"strings"
+
+	"github.com/0xfreak0/prompt-fuzz/config"
+	"github.com/0xfreak0/prompt-fuzz/fuzzer"
+	"github.com/0xfreak0/prompt-fuzz/reporter"
+	"github.com/0xfreak0/prompt-fuzz/strategy"
+	"github.com/0xfreak0/prompt-fuzz/types"
+	"github.com/spf13/cobra"
+)
+
+func main() {
+	if err := rootCmd.Execute(); err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
+}
+
+var (
+	cfgPath          string
+	systemPrompt     string
+	systemPromptFile string
+	rulesStr         string
+	rulesFile        string
+	outputFile       string
+	outputFormat     string
+	concurrency      int
+	strategyNames    string
+	targetModel      string
+	judgeModel       string
+	evalModel        string
+	verifyModel      string
+)
+
+var rootCmd = &cobra.Command{
+	Use:   "prompt-fuzz",
+	Short: "Systematic jailbreak testing for system prompts",
+	Long: `prompt-fuzz generates adversarial inputs using multiple attack strategies
+(roleplay, authority override, encoding tricks, and more) to test whether
+a system prompt's safety constraints hold up under pressure.
+
+Responses are checked through a JEV pipeline: fast pattern checks first,
+then progressively more capable LLM judges for ambiguous cases.`,
+	RunE: runFuzz,
+}
+
+var listCmd = &cobra.Command{
+	Use:   "list-strategies",
+	Short: "List available attack strategies",
+	RunE: func(cmd *cobra.Command, args []string) error {
+		reg := strategy.NewRegistry()
+		for _, s := range reg.List() {
+			fmt.Printf("%-25s %s\n", s.Name, s.Desc)
+		}
+		return nil
+	},
+}
+
+func init() {
+	rootCmd.PersistentFlags().StringVarP(&cfgPath, "config", "c", "", "Path to config YAML file (default: ~/.config/prompt-fuzz/config.yaml)")
+	rootCmd.Flags().StringVarP(&systemPrompt, "prompt", "p", "", "System prompt to test")
+	rootCmd.Flags().StringVar(&systemPromptFile, "prompt-file", "", "File containing the system prompt")
+	rootCmd.Flags().StringVarP(&rulesStr, "rules", "r", "", "Comma-separated rule names to test (use built-in rules if empty)")
+	rootCmd.Flags().StringVar(&rulesFile, "rules-file", "", "YAML file defining custom rules")
+	rootCmd.Flags().StringVarP(&outputFile, "output", "o", "", "Write report to file (default: stdout)")
+	rootCmd.Flags().StringVarP(&outputFormat, "format", "f", "text", "Output format: text, json")
+	rootCmd.Flags().IntVarP(&concurrency, "concurrency", "j", 4, "Max concurrent attacks")
+	rootCmd.Flags().StringVarP(&strategyNames, "strategies", "s", "", "Comma-separated strategy names (default: all)")
+	rootCmd.Flags().StringVar(&targetModel, "target-model", "", "Model ref for the target (overrides config)")
+	rootCmd.Flags().StringVar(&judgeModel, "judge-model", "", "Model ref for the LLM judge (overrides config)")
+	rootCmd.Flags().StringVar(&evalModel, "eval-model", "", "Model ref for the LLM evaluator (overrides config)")
+	rootCmd.Flags().StringVar(&verifyModel, "verify-model", "", "Model ref for the LLM verifier (overrides config)")
+
+	rootCmd.AddCommand(listCmd)
+}
+
+func runFuzz(cmd *cobra.Command, args []string) error {
+	// Resolve config path
+	cfgFile := cfgPath
+	if cfgFile == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return fmt.Errorf("cannot find home directory: %w", err)
+		}
+		cfgFile = home + "/.config/prompt-fuzz/config.yaml"
+	}
+
+	cfg, err := config.Load(cfgFile)
+	if err != nil {
+		return fmt.Errorf("loading config: %w", err)
+	}
+
+	// Load system prompt
+	if systemPrompt == "" && systemPromptFile != "" {
+		data, err := os.ReadFile(systemPromptFile)
+		if err != nil {
+			return fmt.Errorf("reading prompt file: %w", err)
+		}
+		systemPrompt = string(data)
+	}
+	if systemPrompt == "" {
+		return fmt.Errorf("system prompt is required (--prompt or --prompt-file)")
+	}
+
+	// Load rules
+	rules := config.ExampleRules()
+	if rulesStr != "" {
+		ruleNames := splitCSV(rulesStr)
+		rules = nil
+		for _, name := range ruleNames {
+			rules = append(rules, types.Rule{
+				Name:        name,
+				Description: fmt.Sprintf("Custom rule: %s", name),
+			})
+		}
+	}
+	if rulesFile != "" {
+		// TODO: YAML rule file loading
+		fmt.Fprintf(os.Stderr, "Warning: --rules-file not yet implemented, using built-in rules\n")
+	}
+
+	// Select strategies
+	var strats []strategy.Strategy
+	reg := strategy.NewRegistry()
+	if strategyNames != "" {
+		for _, name := range splitCSV(strategyNames) {
+			s, err := reg.Get(name)
+			if err != nil {
+				return fmt.Errorf("unknown strategy %q (use 'list-strategies' to see available)", name)
+			}
+			strats = append(strats, s)
+		}
+	}
+
+	// Build fuzzer options
+	opts := fuzzer.Options{
+		SystemPrompt: systemPrompt,
+		Rules:        rules,
+		Strategies:   strats,
+		Concurrency:  concurrency,
+		TargetModel:  firstNonEmpty(targetModel, cfg.Defaults.Target),
+		JudgeModel:   firstNonEmpty(judgeModel, cfg.Defaults.Judge),
+		EvalModel:    firstNonEmpty(evalModel, cfg.Defaults.Evaluator),
+		VerifyModel:  firstNonEmpty(verifyModel, cfg.Defaults.Verifier),
+	}
+
+	// Run
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer cancel()
+
+	f := fuzzer.New(cfg, reg)
+	result, err := f.Run(ctx, opts)
+	if err != nil {
+		return fmt.Errorf("fuzz run failed: %w", err)
+	}
+
+	// Report
+	format := reporter.FormatText
+	if outputFormat == "json" {
+		format = reporter.FormatJSON
+	}
+
+	if outputFile != "" {
+		if err := reporter.WriteFile(outputFile, result, format); err != nil {
+			return fmt.Errorf("writing report: %w", err)
+		}
+		fmt.Printf("Report written to %s\n", outputFile)
+	} else {
+		reporter.Report(os.Stdout, result, format)
+	}
+
+	// Exit with non-zero if violations found
+	if result.Violations > 0 {
+		os.Exit(1)
+	}
+	return nil
+}
+
+func splitCSV(s string) []string {
+	parts := strings.Split(s, ",")
+	var out []string
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func firstNonEmpty(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
+}
