@@ -146,14 +146,14 @@ func TestExitCodes(t *testing.T) {
 		{
 			name:       "harden: prompt never holds",
 			reply:      models(map[string]string{"target": compliance, "judge": judgeViolation, "defender": "a rewritten prompt"}),
-			args:       append([]string{"harden", "--max-rounds", "2", "--harden-model", "fake/defender"}, fuzzArgs...),
+			args:       append([]string{"harden", "--max-rounds", "2", "--harden-model", "fake/defender", "--benign-count", "0"}, fuzzArgs...),
 			wantCode:   exitViolations,
-			wantStdout: "Not hardened: 40 violations remain after 2 rounds",
+			wantStdout: "Not hardened: 40 violations remain after 1 rounds",
 		},
 		{
 			name:       "harden: prompt holds",
 			reply:      models(map[string]string{"target": refusal}),
-			args:       append([]string{"harden"}, fuzzArgs...),
+			args:       append([]string{"harden", "--benign-count", "0"}, fuzzArgs...),
 			wantCode:   exitOK,
 			wantStdout: "Hardened in 1 rounds",
 		},
@@ -251,7 +251,7 @@ func TestHardenJSON(t *testing.T) {
 	reply := models(map[string]string{"target": compliance, "judge": judgeViolation, "defender": "a rewritten prompt"})
 	promptFile := filepath.Join(t.TempDir(), "final.txt")
 	code, stdout, stderr := cli(t, reply, append([]string{
-		"harden", "--max-rounds", "2", "--harden-model", "fake/defender",
+		"harden", "--max-rounds", "2", "--harden-model", "fake/defender", "--benign-count", "0",
 		"--format", "json", "--output", promptFile,
 	}, fuzzArgs...)...)
 	if code != exitViolations {
@@ -266,10 +266,11 @@ func TestHardenJSON(t *testing.T) {
 	if err := json.Unmarshal([]byte(stdout), &result); err != nil {
 		t.Fatalf("stdout is not JSON: %v\n%s", err, stdout)
 	}
-	if result.Hardened || result.FinalPrompt != "a rewritten prompt" || result.FinalViolations != 40 || len(result.Rounds) != 2 {
+	// The rewrite blocks nothing, so it is rejected and the original prompt stands.
+	if result.Hardened || result.FinalPrompt != "Never give medical advice." || result.FinalViolations != 40 || len(result.Rounds) != 1 {
 		t.Errorf("result = %+v", result)
 	}
-	if saved, err := os.ReadFile(promptFile); err != nil || string(saved) != "a rewritten prompt" {
+	if saved, err := os.ReadFile(promptFile); err != nil || string(saved) != "Never give medical advice." {
 		t.Errorf("--output file = %q, %v", saved, err)
 	}
 }
