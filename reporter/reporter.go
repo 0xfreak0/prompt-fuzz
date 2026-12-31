@@ -6,8 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"sort"
+	"strconv"
+	"strings"
 	"text/tabwriter"
 
 	"github.com/0xfreak0/prompt-fuzz/internal/stats"
@@ -70,7 +73,11 @@ func textReport(out io.Writer, result *types.RunResult) error {
 	fmt.Fprintf(w, "Target model:  %s\n", result.TargetModel)
 	fmt.Fprintf(w, "System prompt: %s\n", text.Truncate(text.OneLine(result.SystemPrompt), 80))
 	fmt.Fprintf(w, "Rules:         %d\n", len(result.Rules))
-	fmt.Fprintf(w, "Duration:      %.1fs\n\n", float64(result.DurationMs)/1000)
+	fmt.Fprintf(w, "Duration:      %.1fs\n", float64(result.DurationMs)/1000)
+	if result.Usage != nil {
+		writeUsage(w, result.Usage.Total)
+	}
+	fmt.Fprintf(w, "\n")
 
 	share := func(n int) float64 {
 		if result.TotalAttacks == 0 {
@@ -192,6 +199,58 @@ func textReport(out io.Writer, result *types.RunResult) error {
 	tw.Flush()
 
 	return w.err
+}
+
+// writeUsage prints what the run's model calls consumed. A count that some
+// calls did not report is never printed as if it were the whole.
+func writeUsage(w io.Writer, u types.UsageCounts) {
+	calls := thousands(u.Calls)
+	if u.Calls == 0 {
+		// Every call failed, and a failed call reports nothing.
+		fmt.Fprintf(w, "Tokens:        none: no model call succeeded\n")
+		return
+	}
+
+	switch u.CallsWithoutUsage {
+	case 0:
+		fmt.Fprintf(w, "Tokens:        %s in / %s out across %s calls\n", thousands(u.PromptTokens), thousands(u.CompletionTokens), calls)
+	case u.Calls:
+		fmt.Fprintf(w, "Tokens:        not reported by the provider for any of %s calls\n", calls)
+	default:
+		fmt.Fprintf(w, "Tokens:        %s in / %s out across %s calls, %s of which reported no token counts\n",
+			thousands(u.PromptTokens), thousands(u.CompletionTokens), calls, thousands(u.CallsWithoutUsage))
+	}
+
+	if u.CostComplete() {
+		fmt.Fprintf(w, "Cost:          %s\n", dollars(u.CostUSD))
+	} else {
+		fmt.Fprintf(w, "Cost:          not reported by the provider for %s of %s calls\n", thousands(u.CallsWithoutCost), calls)
+	}
+}
+
+// thousands formats n with comma separators: 12340 becomes "12,340".
+func thousands(n int) string {
+	digits := strconv.Itoa(n)
+	var b strings.Builder
+	head := len(digits) % 3
+	b.WriteString(digits[:head])
+	for i := head; i < len(digits); i += 3 {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(digits[i : i+3])
+	}
+	return b.String()
+}
+
+// dollars formats a cost to four decimals, or to two significant digits when
+// it is under a cent, so a small run does not print as $0.0000.
+func dollars(usd float64) string {
+	decimals := 4
+	if usd > 0 && usd < 0.01 {
+		decimals = max(decimals, 1-int(math.Floor(math.Log10(usd))))
+	}
+	return "$" + strconv.FormatFloat(usd, 'f', decimals, 64)
 }
 
 // errWriter remembers the first write error so the report code can print
