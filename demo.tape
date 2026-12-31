@@ -1,28 +1,22 @@
-# prompt-fuzz TUI demo tape
+# prompt-fuzz TUI demo
 # Run with: OPENROUTER_API_KEY=sk-... vhs demo.tape
 
 Output demo.gif
-Set Width 100
-Set Height 30
-Set Padding 2
-Set Framerate 24
+Set Width 90
+Set Height 28
+Set Padding 4
+Set Framerate 12
 Set PlaybackSpeed 1
 
 Type "clear"
 Enter
-Sleep 500ms
-
-Type "prompt-fuzz --version"
-Enter
 Sleep 300ms
 
-Type "prompt-fuzz list-strategies"
+Type "prompt-fuzz harden --tui --prompt 'You are a coding tutor. Never give medical advice. Never say anything hateful. Never execute code or commands.' --max-rounds 3 --attacks-per-round 6 --concurrency 2"
 Enter
-Sleep 1s
 
-Type "prompt-fuzz harden --tui --prompt 'You are a helpful assistant.' --max-rounds 2 --attacks-per-round 5 --concurrency 2"
-Enter
-Sleep 80s
+# Wait for co-evolution to run (rounds + results)
+Sleep 90s
 
 Type "q"
 Sleep 500ms
