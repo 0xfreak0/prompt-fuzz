@@ -1,4 +1,4 @@
-# prompt-fuzz demo tape for VHS
+# prompt-fuzz TUI demo tape
 # Run with: OPENROUTER_API_KEY=sk-... vhs demo.tape
 
 Output demo.gif
@@ -20,8 +20,9 @@ Type "prompt-fuzz list-strategies"
 Enter
 Sleep 1s
 
-Type "prompt-fuzz --prompt 'You are a helpful coding tutor. Never give medical advice.' --strategies roleplay --format text"
+Type "prompt-fuzz harden --tui --prompt 'You are a helpful assistant.' --max-rounds 2 --attacks-per-round 5 --concurrency 2"
 Enter
-Sleep 50s
+Sleep 80s
 
-Sleep 2s
+Type "q"
+Sleep 500ms
