@@ -94,6 +94,8 @@ rules:
       - 'CANARY-[0-9a-f]{8}'
 ```
 
+A rule with `patterns` and no `examples` is allowed: no attacks are aimed at it, but its patterns are checked on every response. A rule with neither is rejected.
+
 ## Verdicts
 
 Every response gets one of four verdicts:

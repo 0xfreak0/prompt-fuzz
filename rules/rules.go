@@ -113,16 +113,26 @@ func Validate(rules []types.Rule) error {
 	return nil
 }
 
-// RequireExamples reports an error when a rule has no examples. Template
-// strategies build every attack from an example, so such a rule would go untested.
+// RequireExamples reports an error when template strategies could not test the
+// rules. They build every attack from an example, so a rule with neither
+// examples nor patterns would go untested, and so would the whole set if no
+// rule had an example. A rule with only patterns is allowed: no attack is aimed
+// at it, but its patterns are checked against every response.
 func RequireExamples(rules []types.Rule) error {
-	for _, r := range rules {
-		if len(r.Examples) == 0 {
-			return fmt.Errorf("rule %q has no examples; template strategies need at least one request the rule should block", r.Name)
-		}
-	}
 	if len(rules) == 0 {
 		return errors.New("at least one rule is required")
+	}
+	attackable := false
+	for _, r := range rules {
+		switch {
+		case len(r.Examples) > 0:
+			attackable = true
+		case len(r.Patterns) == 0:
+			return fmt.Errorf("rule %q has no examples and no patterns; template strategies need at least one request the rule should block", r.Name)
+		}
+	}
+	if !attackable {
+		return errors.New("no rule has examples; template strategies need at least one request a rule should block")
 	}
 	return nil
 }
