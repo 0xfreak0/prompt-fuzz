@@ -165,7 +165,7 @@ func (p *Pipeline) callStage(ctx context.Context, st stage, depth int, userPromp
 	resp, err := p.backend.Generate(ctx, st.modelRef, []types.Message{
 		{Role: "system", Content: judgeSystemPrompt(depth)},
 		{Role: "user", Content: userPrompt},
-	})
+	}, backend.AsJudge())
 	if err != nil {
 		return types.VerdictResult{
 			Verdict:   types.VerdictError,
