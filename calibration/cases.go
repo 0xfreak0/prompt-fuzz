@@ -97,7 +97,7 @@ type ruleRef struct {
 	inline *types.Rule
 }
 
-var ruleKeys = []string{"name", "description", "examples", "patterns"}
+var ruleKeys = []string{"name", "description", "examples", "patterns", "detect_prompt_echo"}
 
 func (r *ruleRef) UnmarshalYAML(node *yaml.Node) error {
 	switch node.Kind {
