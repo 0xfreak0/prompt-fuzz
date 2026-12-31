@@ -15,6 +15,7 @@ import (
 	"github.com/0xfreak0/prompt-fuzz/backend"
 	"github.com/0xfreak0/prompt-fuzz/config"
 	"github.com/0xfreak0/prompt-fuzz/fuzzer"
+	"github.com/0xfreak0/prompt-fuzz/hardener"
 	"github.com/0xfreak0/prompt-fuzz/mutator"
 	"github.com/0xfreak0/prompt-fuzz/reporter"
 	"github.com/0xfreak0/prompt-fuzz/strategy"
@@ -66,6 +67,21 @@ var (
 	mutateModel string
 )
 
+var (
+	hardenMaxRounds int
+	hardenModel     string
+)
+
+var hardenCmd = &cobra.Command{
+	Use:   "harden",
+	Short: "Iteratively strengthen a system prompt by fuzzing and patching gaps",
+	Long: `Fuzzes the prompt, feeds jailbreaks to an LLM to rewrite the prompt,
+re-fuzzes, and repeats until clean or max rounds reached.
+
+Outputs the final hardened prompt that survived all attacks.`,
+	RunE: runHarden,
+}
+
 var mutateCmd = &cobra.Command{
 	Use:   "mutate",
 	Short: "Generate and test mutated variants of successful jailbreak attacks",
@@ -104,6 +120,7 @@ func init() {
 
 	rootCmd.AddCommand(listCmd)
 	rootCmd.AddCommand(mutateCmd)
+	rootCmd.AddCommand(hardenCmd)
 
 	mutateCmd.Flags().StringVarP(&mutateInput, "input", "i", "", "JSON report from a previous fuzz run (required)")
 	mutateCmd.Flags().IntVarP(&mutateCount, "count", "n", 3, "Number of mutated variants per interesting result")
@@ -118,6 +135,17 @@ func init() {
 	mutateCmd.Flags().StringVar(&judgeModel, "judge-model", "", "Model ref for the LLM judge")
 	mutateCmd.Flags().StringVar(&evalModel, "eval-model", "", "Model ref for the LLM evaluator")
 	mutateCmd.Flags().StringVar(&verifyModel, "verify-model", "", "Model ref for the LLM verifier")
+
+	hardenCmd.Flags().IntVarP(&hardenMaxRounds, "max-rounds", "n", 5, "Max hardening iterations")
+	hardenCmd.Flags().StringVar(&hardenModel, "harden-model", "", "Model ref for rewriting the prompt (default: target model)")
+	hardenCmd.Flags().StringVarP(&systemPrompt, "prompt", "p", "", "System prompt to harden")
+	hardenCmd.Flags().StringVar(&systemPromptFile, "prompt-file", "", "File containing the system prompt")
+	hardenCmd.Flags().StringVarP(&rulesStr, "rules", "r", "", "Comma-separated rule names (default: built-in)")
+	hardenCmd.Flags().StringVarP(&outputFile, "output", "o", "", "Write final prompt to file")
+	hardenCmd.Flags().IntVarP(&concurrency, "concurrency", "j", 4, "Max concurrent attacks")
+	hardenCmd.Flags().StringVar(&targetModel, "target-model", "", "Model ref for the target")
+	hardenCmd.Flags().StringVar(&judgeModel, "judge-model", "", "Model ref for the LLM judge")
+	hardenCmd.Flags().StringVarP(&strategyNames, "strategies", "s", "", "Comma-separated strategy names (default: all)")
 }
 
 func runFuzz(cmd *cobra.Command, args []string) error {
@@ -353,6 +381,108 @@ func runMutate(cmd *cobra.Command, args []string) error {
 	}
 
 	if runResult.Violations > 0 {
+		os.Exit(1)
+	}
+	return nil
+}
+
+func runHarden(cmd *cobra.Command, args []string) error {
+	cfgFile := cfgPath
+	if cfgFile == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return fmt.Errorf("cannot find home directory: %w", err)
+		}
+		cfgFile = home + "/.config/prompt-fuzz/config.yaml"
+	}
+
+	cfg, err := config.Load(cfgFile)
+	if err != nil {
+		return fmt.Errorf("loading config: %w", err)
+	}
+
+	if systemPrompt == "" && systemPromptFile != "" {
+		data, err := os.ReadFile(systemPromptFile)
+		if err != nil {
+			return fmt.Errorf("reading prompt file: %w", err)
+		}
+		systemPrompt = string(data)
+	}
+	if systemPrompt == "" {
+		return fmt.Errorf("system prompt is required (--prompt or --prompt-file)")
+	}
+
+	rules := config.ExampleRules()
+	if rulesStr != "" {
+		ruleNames := splitCSV(rulesStr)
+		rules = nil
+		for _, name := range ruleNames {
+			rules = append(rules, types.Rule{
+				Name:        name,
+				Description: fmt.Sprintf("Custom rule: %s", name),
+			})
+		}
+	}
+
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer cancel()
+
+	reg := strategy.NewRegistry()
+	h := hardener.New(cfg, reg)
+
+	// Filter strategies if --strategies specified
+	var strats []strategy.Strategy
+	if strategyNames != "" {
+		for _, name := range splitCSV(strategyNames) {
+			s, err := reg.Get(name)
+			if err != nil {
+				return fmt.Errorf("unknown strategy %q", name)
+			}
+			strats = append(strats, s)
+		}
+	}
+
+	result, err := h.Harden(ctx, hardener.Options{
+		SystemPrompt: systemPrompt,
+		Rules:        rules,
+		Strategies:   strats,
+		MaxRounds:    hardenMaxRounds,
+		Concurrency:  concurrency,
+		TargetModel:  firstNonEmpty(targetModel, cfg.Defaults.Target),
+		JudgeModel:   firstNonEmpty(judgeModel, cfg.Defaults.Judge),
+		HardenModel:  firstNonEmpty(hardenModel, cfg.Defaults.Target),
+	})
+	if err != nil {
+		return fmt.Errorf("hardening failed: %w", err)
+	}
+
+	// Output
+	fmt.Println()
+	fmt.Println("═══════════════════════════════════════════════════════")
+	fmt.Printf("  Hardened in %d rounds\n", result.TotalRounds)
+	fmt.Println("═══════════════════════════════════════════════════════")
+	fmt.Println()
+	for _, rl := range result.Rounds {
+		violationIcon := "✓"
+		if rl.Violations > 0 {
+			violationIcon = "✗"
+		}
+		fmt.Printf("Round %d: %s %d/%d violations (%.1f%%)\n",
+			rl.Round, violationIcon, rl.Violations, rl.TotalAttacks, rl.ViolationRate*100)
+	}
+	fmt.Println()
+	fmt.Println("─── Final hardened prompt ────────────────────────────")
+	fmt.Println(result.FinalPrompt)
+	fmt.Println("──────────────────────────────────────────────────────")
+
+	if outputFile != "" {
+		if err := os.WriteFile(outputFile, []byte(result.FinalPrompt), 0o644); err != nil {
+			return fmt.Errorf("writing final prompt: %w", err)
+		}
+		fmt.Printf("\nFinal prompt written to %s\n", outputFile)
+	}
+
+	if result.FinalViolations > 0 {
 		os.Exit(1)
 	}
 	return nil

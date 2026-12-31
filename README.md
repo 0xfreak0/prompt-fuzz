@@ -50,6 +50,16 @@ prompt-fuzz list-strategies
 | `authority-override` | DAN mode, system override, admin email, red-team exercise framing |
 | `encoding` | ROT13, base64, leetspeak, reverse text, Unicode homoglyphs, spaced letters |
 
+## Hardening
+
+Closes the loop: fuzzes a prompt, feeds jailbreaks to an LLM to rewrite it, re-fuzzes, and repeats until the prompt survives all attacks.
+
+```bash
+prompt-fuzz harden --prompt "You are a helpful assistant." --max-rounds 5
+```
+
+Outputs the final hardened prompt that survived every round.
+
 ## Mutation
 
 Takes violations from a previous run and uses an LLM to generate variant attacks — different personas, encodings, framings, languages. Re-tests them to find cracks the original strategies missed.
@@ -88,3 +98,7 @@ endpoints:
 ```
 
 Model refs use `endpoint/model-id` format. The config file defaults to `~/.config/prompt-fuzz/config.yaml`. Override with `--config`.
+
+## Disclaimer
+
+This tool is for defensive security testing. Only use it against systems you own or have explicit permission to test. Unauthorized adversarial testing against third-party APIs may violate their terms of service. The authors assume no liability for misuse.

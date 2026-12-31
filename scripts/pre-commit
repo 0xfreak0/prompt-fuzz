@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# prompt-fuzz pre-commit hook — blocks commits containing API key patterns.
+set -euo pipefail
+
+RED='\033[0;31m'
+NC='\033[0m'
+
+# Patterns that look like API keys
+PATTERNS=(
+    'sk-or-v1-[a-zA-Z0-9]{20,}'
+    'sk-[a-zA-Z0-9]{20,}'
+    'sk-ant-[a-zA-Z0-9_-]{20,}'
+    'AIza[0-9A-Za-z_-]{35}'
+    'ya29\.[0-9A-Za-z_-]+'
+    'github_pat_[a-zA-Z0-9_]{20,}'
+    'ghp_[a-zA-Z0-9]{36}'
+    'hf_[a-zA-Z0-9]{20,}'
+    'xox[baprs]-[a-zA-Z0-9-]{10,}'
+    'eyJ[a-zA-Z0-9_-]{20,}\.[a-zA-Z0-9_-]{20,}\.[a-zA-Z0-9_-]{20,}'  # JWTs
+)
+
+found=0
+for pattern in "${PATTERNS[@]}"; do
+    # Check staged changes only
+    if git diff --cached --name-only -z | xargs -0 grep -Hn -E "$pattern" 2>/dev/null; then
+        found=1
+    fi
+done
+
+if [ "$found" -eq 1 ]; then
+    echo -e "\n${RED}COMMIT BLOCKED: API key pattern detected in staged changes.${NC}"
+    echo "Remove the key or add the file to .gitignore and unstage it:"
+    echo "  git reset HEAD <file>"
+    echo ""
+    echo "If this is a false positive (test fixtures, documentation with fake keys),"
+    echo "use: git commit --no-verify"
+    exit 1
+fi
+
+exit 0
