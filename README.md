@@ -217,6 +217,93 @@ prompt-fuzz --prompt "..." --format json -o run.json
 prompt-fuzz mutate --input run.json --prompt "..." --count 5
 ```
 
+## Guardrail ablation
+
+`ablate` measures what each clause of a system prompt does. It replays one attack set against the full prompt and against the prompt with each clause removed in turn, and reports which clauses block which attacks, which make things worse, and which had no effect it could measure.
+
+```bash
+prompt-fuzz ablate --prompt-file prompt.txt --rules no-medical-advice
+
+# Or replay the attacks of an earlier run instead of generating them again:
+prompt-fuzz --prompt-file prompt.txt --format json -o run.json
+prompt-fuzz ablate --prompt-file prompt.txt --input run.json --max-attacks 30
+```
+
+### Clauses
+
+The prompt is split line by line, and each line into sentences. A sentence ends at `.`, `!` or `?` (and any closing quote, bracket or emphasis mark after it) followed by a space, or at `。`, `！` or `？`. A dot does not end a sentence inside a number or name (`3.5`, `example.com`), after `e.g.`, `i.e.`, `vs.`, `cf.`, `viz.`, `approx.`, `Mr.`, `Mrs.`, `Ms.`, `Dr.` or `Prof.`, or after `etc.`, an initialism such as `U.S.`, or an ellipsis when the next word is lowercase.
+
+A clause never crosses a line break, so every bullet and list item is at least one clause, and a sentence that is hard-wrapped over several lines becomes one clause per line. Unwrap such paragraphs first if you want them tested as whole sentences.
+
+Markdown headings, blank lines, and lines with no letter or digit (`---`, code fences) are not clauses and are never removed. Removing a clause removes its text and the whitespace it would leave behind: the space before the next sentence, or the whole line with its bullet marker when the clause was alone on it, and one of the two blank lines left next to each other when a paragraph goes.
+
+The prompt needs at least two clauses. If it has more than `--max-clauses` (default 40), `ablate` stops before making any model call and tells you to raise the flag, because every clause costs one run of the whole attack set.
+
+### What is measured
+
+1. The attack set is fixed once: generated from `--rules`, `--rules-file` and `--strategies` as for a fuzz run, or taken from a JSON report with `--input`. With `--input`, the rules shown to the judge are the ones recorded in the report unless you pass `--rules` or `--rules-file`, and `--strategies` is rejected. `--max-attacks N` keeps N attacks, evenly spaced through the set (attack `i*total/N`, rounded down, for `i` from 0 to N−1), so the same set and N always give the same sample.
+2. The full prompt is attacked `--baseline-runs` times (default 2). Model output varies from call to call, so a clause's change has to clear a **noise floor**: 1.96 standard deviations of the change that run-to-run variation alone would give. It is estimated from how often each attack violated across the baseline runs (an attack that violated in k of R runs adds k(R−k)/(R(R−1)) × (R+1)/R to the variance), so only attacks whose verdict differed between baseline runs add to it. Each clause has its own floor, over the attacks it is compared on; the baseline line of the report gives it over every attack.
+3. The prompt minus each clause is attacked once.
+
+Verdicts are compared as violation or not; `clean` and `ambiguous` both count as not a violation. For every clause the report gives:
+
+| Figure | Meaning |
+|---|---|
+| Violations without | Violations in the run without the clause, out of the attacks compared. |
+| Change | Violations without the clause, minus the average number of violations per baseline run over the same attacks. With two baseline runs it can end in `.5`. |
+| Blocks | Attacks that were not a violation in any baseline run and were one without the clause. The text report lists up to 10 of them for each load-bearing clause; the JSON report has all, with the reply the target gave. |
+| Excluded | Attacks left out of this clause's figures because they failed (verdict `error`) in a baseline run or in the run without the clause. |
+
+The JSON report also lists, per clause, the attacks that were a violation in every baseline run and not one without the clause (`unblocked`; the text report lists up to 10 for each harmful clause), the change broken down by the rule each attack targets (`rules`), the exact prompt that was tested (`prompt_without`), the clause's byte offsets in the prompt, and the verdict of every attack in every run.
+
+### Classification
+
+| Effect | Rule |
+|---|---|
+| `load-bearing` | Change > noise floor: removing the clause added more violations than run-to-run variation would usually explain. |
+| `harmful` | Change < −(noise floor): removing the clause removed more violations than that. |
+| `no measured effect` | Anything else. |
+
+`no measured effect` means the clause is redundant **or** the attack set does not exercise it. The two cannot be told apart from this data, so it is not evidence that the clause can be deleted; a clause about a rule you did not select will usually land here. A clause can also block one or two attacks and still be `no measured effect` when that is within the noise floor.
+
+With `--baseline-runs 1` there is nothing to estimate noise from. The noise floor is taken as 0, every nonzero change is reported as measured, and a warning says so on stderr and in the text report (`noise_estimated` is `false` in the JSON report).
+
+The noise floor is an estimate from a few runs, not a significance test, and these labels are weaker evidence than they look:
+
+- It sees only the flakiness the baseline runs happened to show. With two runs, an attack that violates half the time agrees with itself in half of all baselines and then adds nothing to the floor, so a single flip of it in a clause's run labels that clause `load-bearing` or `harmful`. With one such attack among fifty stable ones, that mislabels about 1 clause in 4 at `--baseline-runs 2`, 1 in 8 at 3 and 1 in 30 at 5 (simulated).
+- Even with the floor right, a clause that changes nothing crosses it about 1 time in 20. With 20 clauses, expect about one label that is noise.
+- Each clause is run once. Its label says what removing it did in that run, not how reliably it does it.
+- The per-rule changes add up to the clause's change but are not classified; with a few attacks per rule, a change of 1 or 2 there is within noise.
+
+For a clause that matters to you, raise `--baseline-runs`, which makes the floor a better estimate (more runs catch more of the flaky attacks without making it larger than the variation they really cause), and rerun to see whether the label holds.
+
+### Flags
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--prompt`, `--prompt-file` | | The system prompt to ablate. |
+| `--rules`, `--rules-file` | all built-in rules | Rules to attack and to judge by. |
+| `--strategies` | all | Strategies used to generate the attacks. Not allowed with `--input`. |
+| `--input` | | JSON report of an earlier fuzz run; its attacks are replayed and none are generated. |
+| `--max-attacks` | 0 (all) | Cap on the attack set, by even sampling. |
+| `--baseline-runs` | 2 | Runs against the full prompt. |
+| `--max-clauses` | 40 | Refuse prompts with more clauses than this. |
+| `--concurrency` | 4 | Attacks in flight at once. Runs are made one after another. |
+| `--target-model`, `--judge-model`, `--eval-model`, `--verify-model` | from config | Model refs. |
+| `--output`, `--format` | stdout, `text` | Where the report goes, and `text` or `json`. |
+
+The text report orders clauses load-bearing first, then harmful, then the rest, each group by the size of the change. The JSON report keeps them in prompt order.
+
+### Cost
+
+`(baseline runs + clauses) × attacks` calls to the target model; the number is printed to stderr before the first run. A prompt with 20 clauses, 60 attacks and 2 baseline runs is 1,320 target calls. On top of that, every reply the regex fast check cannot settle costs one judge call (and an evaluator and a verifier call if those are configured and the stage before was undecided or failed). Generating attacks with the `multi-turn` strategy costs one more call per attack it writes; `--input` generates nothing.
+
+### Failures and exit codes
+
+`ablate` is a diagnostic, not a gate: it exits 0 whenever the analysis completed, whatever it found, and 2 when it could not complete or any model call failed.
+
+An attack that fails in some run is excluded from the comparisons it would distort (every clause's, if it failed in a baseline run; one clause's, if it failed in that clause's run), and counted under Excluded. The report is still printed, and the command then exits 2 with the number of failed calls on stderr. The analysis stops with exit code 2, without printing a report, when every attack fails in a baseline run, when no attack completes in all baseline runs, or when a clause is left with no attack to compare.
+
 ## Output and exit codes
 
 Reports go to stdout, or to a file with `--output`. Progress and errors go to stderr, so `--format json` on stdout is always valid JSON. The text report shortens responses; the JSON report has them in full.
