@@ -190,7 +190,7 @@ func (c constraint) rule(prompt string, maxExamples int) (r Rule, reason string)
 		if len(r.Patterns) == 0 {
 			return r, "it has no example requests and no secret to match, so no attack could test it"
 		}
-		r.Warnings = append(r.Warnings, "it has no example requests; a fuzz run needs at least one per rule, so add one before using the file")
+		r.Warnings = append(r.Warnings, "it has no example requests, so no attacks will be aimed at it and only its patterns are checked; add an example to have it attacked directly")
 	}
 	return r, ""
 }

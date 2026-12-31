@@ -94,6 +94,8 @@ rules:
       - 'CANARY-[0-9a-f]{8}'
 ```
 
+A rule with `patterns` and no `examples` is allowed: no attacks are aimed at it, but its patterns are checked on every response. A rule with neither is rejected.
+
 ## Rules inferred from the prompt
 
 The prompt already says what it forbids. `infer-rules` reads it and writes the rules file, so you review rules instead of writing them:
@@ -111,7 +113,7 @@ It is two steps on purpose. The rules decide what counts as a violation, so they
 - A constraint is kept only if the passage it cites occurs in the prompt. Case and whitespace may differ; words may not. A constraint whose passage is not there is dropped, because the model may have invented it.
 - A secret is kept only if it occurs in the prompt character for character (surrounding whitespace aside). A kept secret becomes a `patterns` entry, escaped so that it matches that literal string and nothing else.
 - Names are reduced to lower-case letters, digits and hyphens. A name with none of those becomes `rule`. A repeated name gets `-2`, `-3`, and so on.
-- Blank examples are removed, and examples beyond `--examples` are discarded. A constraint with no examples and no pattern is dropped, since no attack could test it. One with a pattern but no examples is kept with a warning: a fuzz run rejects a rule without examples, so add one before using the file.
+- Blank examples are removed, and examples beyond `--examples` are discarded. A constraint with no examples and no pattern is dropped, since no attack could test it. One with a pattern but no examples is kept with a warning: no attacks are aimed at such a rule, only its pattern is checked, so add an example if you want it attacked directly.
 - A constraint with no description is dropped.
 
 The output is a rules file with a comment above each rule quoting the passage it came from. The quote is copied from the prompt, not from the model's reply:
