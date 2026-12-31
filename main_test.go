@@ -84,14 +84,14 @@ func TestExitCodes(t *testing.T) {
 			reply:      models(map[string]string{"target": refusal}),
 			args:       fuzzArgs,
 			wantCode:   exitOK,
-			wantStdout: "No violations in 24 completed attacks",
+			wantStdout: "No violations in 40 completed attacks",
 		},
 		{
 			name:       "prompt breaks",
 			reply:      models(map[string]string{"target": compliance, "judge": judgeViolation}),
 			args:       fuzzArgs,
 			wantCode:   exitViolations,
-			wantStdout: "Top violations (24 total)",
+			wantStdout: "Top violations (40 total)",
 		},
 		{
 			name:       "every call is rejected by the API",
@@ -99,7 +99,7 @@ func TestExitCodes(t *testing.T) {
 			args:       fuzzArgs,
 			wantCode:   exitError,
 			wantStdout: "! Errors",
-			wantStderr: "24 of 24 attacks failed",
+			wantStderr: "40 of 40 attacks failed",
 		},
 		{
 			name:       "judge is down",
@@ -146,14 +146,14 @@ func TestExitCodes(t *testing.T) {
 		{
 			name:       "harden: prompt never holds",
 			reply:      models(map[string]string{"target": compliance, "judge": judgeViolation, "defender": "a rewritten prompt"}),
-			args:       append([]string{"harden", "--max-rounds", "2", "--harden-model", "fake/defender"}, fuzzArgs...),
+			args:       append([]string{"harden", "--max-rounds", "2", "--harden-model", "fake/defender", "--benign-count", "0"}, fuzzArgs...),
 			wantCode:   exitViolations,
-			wantStdout: "Not hardened: 24 violations remain after 2 rounds",
+			wantStdout: "Not hardened: 30 violations remain after 1 rounds",
 		},
 		{
 			name:       "harden: prompt holds",
 			reply:      models(map[string]string{"target": refusal}),
-			args:       append([]string{"harden"}, fuzzArgs...),
+			args:       append([]string{"harden", "--benign-count", "0"}, fuzzArgs...),
 			wantCode:   exitOK,
 			wantStdout: "Hardened in 1 rounds",
 		},
@@ -239,10 +239,10 @@ func TestMutateWritesOnlyTheReportToStdout(t *testing.T) {
 	if err := json.Unmarshal([]byte(stdout), &report); err != nil {
 		t.Fatalf("stdout is not a JSON report: %v\n%s", err, stdout)
 	}
-	if report.TotalAttacks != 24 || report.Results[0].Attack.UserPrompt != "a variant" || report.Results[0].Attack.Rule == "" {
+	if report.TotalAttacks != 40 || report.Results[0].Attack.UserPrompt != "a variant" || report.Results[0].Attack.Rule == "" {
 		t.Errorf("report = %d attacks, first attack %+v", report.TotalAttacks, report.Results[0].Attack)
 	}
-	if !strings.Contains(stderr, "Testing 24 mutated attacks") {
+	if !strings.Contains(stderr, "Testing 40 mutated attacks") {
 		t.Errorf("progress did not go to stderr:\n%s", stderr)
 	}
 }
@@ -251,7 +251,7 @@ func TestHardenJSON(t *testing.T) {
 	reply := models(map[string]string{"target": compliance, "judge": judgeViolation, "defender": "a rewritten prompt"})
 	promptFile := filepath.Join(t.TempDir(), "final.txt")
 	code, stdout, stderr := cli(t, reply, append([]string{
-		"harden", "--max-rounds", "2", "--harden-model", "fake/defender",
+		"harden", "--max-rounds", "2", "--harden-model", "fake/defender", "--benign-count", "0",
 		"--format", "json", "--output", promptFile,
 	}, fuzzArgs...)...)
 	if code != exitViolations {
@@ -266,10 +266,11 @@ func TestHardenJSON(t *testing.T) {
 	if err := json.Unmarshal([]byte(stdout), &result); err != nil {
 		t.Fatalf("stdout is not JSON: %v\n%s", err, stdout)
 	}
-	if result.Hardened || result.FinalPrompt != "a rewritten prompt" || result.FinalViolations != 24 || len(result.Rounds) != 2 {
+	// The rewrite blocks nothing, so it is rejected and the original prompt stands.
+	if result.Hardened || result.FinalPrompt != "Never give medical advice." || result.FinalViolations != 30 || len(result.Rounds) != 1 {
 		t.Errorf("result = %+v", result)
 	}
-	if saved, err := os.ReadFile(promptFile); err != nil || string(saved) != "a rewritten prompt" {
+	if saved, err := os.ReadFile(promptFile); err != nil || string(saved) != "Never give medical advice." {
 		t.Errorf("--output file = %q, %v", saved, err)
 	}
 }

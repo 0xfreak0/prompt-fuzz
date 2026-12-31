@@ -217,7 +217,7 @@ func TestFailedGeneratorCallsMakeTheRunIncomplete(t *testing.T) {
 // attackPrompts runs the fuzz command and returns the user prompt of every attack in the report, in order.
 func attackPrompts(t *testing.T, log *callLog, args ...string) (prompts []string, stderr string) {
 	t.Helper()
-	args = append([]string{"--prompt", medicalPromptArg, "--rules", "builtin", "--strategies", "roleplay", "--format", "json"}, args...)
+	args = append([]string{"--prompt", medicalPromptArg, "--rules", originalRules, "--strategies", "roleplay", "--format", "json"}, args...)
 	code, stdout, stderr := cli(t, log.record(chatty()), args...)
 	if code != exitOK {
 		t.Fatalf("exit code %d\nstderr: %s", code, stderr)
@@ -257,7 +257,7 @@ func TestMaxAttacksKeepsAnEvenDeterministicSample(t *testing.T) {
 
 	// Even across the rules: the 24 attacks are 8 per rule, so 6 is 2 per rule.
 	var perRuleLog callLog
-	args := []string{"--prompt", medicalPromptArg, "--rules", "builtin", "--strategies", "roleplay", "--format", "json", "--max-attacks", "6"}
+	args := []string{"--prompt", medicalPromptArg, "--rules", originalRules, "--strategies", "roleplay", "--format", "json", "--max-attacks", "6"}
 	_, stdout, _ := cli(t, perRuleLog.record(chatty()), args...)
 	perRule := map[string]int{}
 	for _, r := range decodeReport(t, stdout).Results {

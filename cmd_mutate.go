@@ -66,6 +66,7 @@ The variants are judged by the rules recorded in the input report, unless
 				return err
 			}
 			models.apply(cfg, &opts)
+			warnSharedModels(cmd.ErrOrStderr(), modelSeats{target: opts.TargetModel, judge: opts.JudgeModel})
 
 			interesting, err := mutator.LoadResults(input)
 			if err != nil {

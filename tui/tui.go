@@ -40,6 +40,9 @@ type model struct {
 	width  int
 	height int
 
+	coevolve     bool                  // an attacker model writes the attacks
+	attackerView hardener.AttackerView // coevolve only
+
 	// Live state from progress callback
 	phase       string
 	round       int
@@ -60,24 +63,32 @@ type model struct {
 	started time.Time
 }
 
-// Run launches the TUI for a co-evolution hardening session and returns its
-// result. The result is nil when the user quit before the session finished.
-func Run(ctx context.Context, opts hardener.Options, h *hardener.Hardener) (*hardener.Result, error) {
+// Run launches the TUI for a hardening session, co-evolution when coevolve is
+// set and static hardening otherwise, and returns its result. The result is
+// nil when the user quit before the session finished.
+func Run(ctx context.Context, opts hardener.Options, h *hardener.Hardener, coevolve bool) (*hardener.Result, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	p := tea.NewProgram(model{
+	m := model{
 		cancel:    cancel,
+		coevolve:  coevolve,
 		phase:     "starting",
 		maxRounds: opts.MaxRounds,
 		started:   time.Now(),
-	}, tea.WithContext(ctx))
+	}
+	harden := h.Harden
+	if coevolve {
+		harden = h.Coevolve
+		m.attackerView = opts.AttackerView
+	}
+	p := tea.NewProgram(m, tea.WithContext(ctx))
 
 	// The program owns the model, so the run reports to it by message. Send
 	// returns at once when the program has already exited.
 	opts.Progress = func(ev hardener.ProgressEvent) { p.Send(ev) }
 	go func() {
-		result, err := h.Coevolve(ctx, opts)
+		result, err := harden(ctx, opts)
 		p.Send(doneMsg{result, err})
 	}()
 
@@ -85,8 +96,67 @@ func Run(ctx context.Context, opts hardener.Options, h *hardener.Hardener) (*har
 	if err != nil {
 		return nil, fmt.Errorf("tui: %w", err)
 	}
-	m := final.(model)
+	m = final.(model)
 	return m.result, m.err
+}
+
+// phaseTitle is the heading shown while the run is in phase, or "" for a phase
+// the dashboard has no words for.
+func phaseTitle(phase string, coevolve bool) string {
+	switch phase {
+	case "baseline":
+		return "Measuring utility of the original prompt"
+	case "attacking":
+		if coevolve {
+			return "Attacker generating targeted attacks"
+		}
+		return "Building attacks from the templates"
+	case "holdout":
+		return "Running the held-out attacks the defender never sees"
+	case "verifying":
+		return "Testing attacks"
+	case "patching":
+		return "Defender rewriting prompt"
+	case "evaluating":
+		return "Testing the rewrite against the attacks and the benign requests"
+	}
+	return ""
+}
+
+// statusLine is the dashboard's header: how far the run is and, when the
+// attacker is not shown the prompt, a note saying so, because a prompt that
+// holds against that attacker has passed the easier test.
+func statusLine(round, maxRounds int, view hardener.AttackerView, elapsed time.Duration) string {
+	line := fmt.Sprintf("round %d/%d", round, maxRounds)
+	if view == hardener.Blackbox {
+		line += "  ·  blackbox attacker"
+	}
+	return line + fmt.Sprintf("  ·  %.0fs", elapsed.Seconds())
+}
+
+// verdictLine says what still breaks the final prompt, or "" when it is hardened.
+func verdictLine(r *hardener.Result) string {
+	if r.Hardened {
+		return ""
+	}
+	return "Not hardened: " + r.Remaining()
+}
+
+// figureLines are the final screen's measurements of the run, one per line:
+// utility and held-out attacks when they were measured, and the attacker's
+// view when it was not the default.
+func figureLines(r *hardener.Result) []string {
+	var lines []string
+	if u := r.Utility; u != nil {
+		lines = append(lines, fmt.Sprintf("Utility %.2f → %.2f on %d benign requests", u.Original, u.Final, u.SuiteSize))
+	}
+	if r.Holdout != nil {
+		lines = append(lines, r.Holdout.Summary())
+	}
+	if r.AttackerView == hardener.Blackbox {
+		lines = append(lines, "Attacker view: blackbox")
+	}
+	return lines
 }
 
 func (m model) Init() tea.Cmd {
@@ -97,7 +167,11 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.KeyMsg:
 		if msg.String() == "q" || msg.String() == "ctrl+c" {
-			m.cancel()
+			// Cancelling kills the program and loses the model, so a finished
+			// run quits without it and keeps its result.
+			if !m.done {
+				m.cancel()
+			}
 			return m, tea.Quit
 		}
 
@@ -135,10 +209,11 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case doneMsg:
+		// Stay on the results screen until the user quits; Run returns the
+		// result from the final model either way.
 		m.result = msg.result
 		m.err = msg.err
 		m.done = true
-		return m, tea.Quit
 	}
 
 	return m, nil
@@ -152,19 +227,15 @@ func (m model) View() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s  %s\n\n",
 		titleStyle.Render("prompt-fuzz harden"),
-		dimStyle.Render(fmt.Sprintf("round %d/%d  ·  %.0fs",
-			m.round, m.maxRounds, time.Since(m.started).Seconds())),
+		dimStyle.Render(statusLine(m.round, m.maxRounds, m.attackerView, time.Since(m.started))),
 	)
 
 	// Phase-specific display
+	if title := phaseTitle(m.phase, m.coevolve); title != "" {
+		b.WriteString(headerStyle.Render(title) + "\n")
+	}
 	switch m.phase {
-	case "attacking":
-		b.WriteString(headerStyle.Render("Attacker generating targeted attacks") + "\n")
-		if m.statusMsg != "" {
-			b.WriteString("  " + dimStyle.Render(m.statusMsg) + "\n")
-		}
 	case "verifying":
-		b.WriteString(headerStyle.Render("Testing attacks") + "\n")
 		b.WriteString(fmt.Sprintf("  %s  %s\n",
 			goodStyle.Render(fmt.Sprintf("%d clean", m.clean)),
 			badStyle.Render(fmt.Sprintf("%d violations", m.violations)),
@@ -173,9 +244,10 @@ func (m model) View() string {
 			b.WriteString("  " + dimStyle.Render("Latest: ") + m.lastVerdict + "\n")
 			b.WriteString("  " + dimStyle.Render(text.Truncate(text.OneLine(m.lastAttack), 80)) + "\n")
 		}
-	case "patching":
-		b.WriteString(headerStyle.Render("Defender rewriting prompt") + "\n")
-		b.WriteString("  " + dimStyle.Render("Analyzing jailbreaks and hardening...") + "\n")
+	default:
+		if m.statusMsg != "" {
+			b.WriteString("  " + dimStyle.Render(m.statusMsg) + "\n")
+		}
 	}
 
 	// Round history
@@ -207,6 +279,7 @@ func (m model) viewDone() string {
 
 	if m.err != nil {
 		b.WriteString(badStyle.Render(fmt.Sprintf("Error: %v\n", m.err)))
+		b.WriteString("\n" + dimStyle.Render("q to quit") + "\n")
 		return b.String()
 	}
 
@@ -218,10 +291,17 @@ func (m model) viewDone() string {
 	if r.Hardened {
 		b.WriteString(headerStyle.Render("Final hardened prompt") + "\n")
 	} else {
-		b.WriteString(badStyle.Render(fmt.Sprintf(" Not hardened: %d violations remain", r.FinalViolations)) + "\n")
+		b.WriteString(badStyle.Render(" "+verdictLine(r)) + "\n")
+		if r.StopReason != "" {
+			b.WriteString(" " + dimStyle.Render("Stopped: "+r.StopReason) + "\n")
+		}
 		b.WriteString(headerStyle.Render("Last prompt tested") + "\n")
 	}
-	b.WriteString(dimStyle.Render(text.Truncate(text.OneLine(r.FinalPrompt), 120)) + "\n\n")
+	b.WriteString(dimStyle.Render(text.Truncate(text.OneLine(r.FinalPrompt), 120)) + "\n")
+	for _, line := range figureLines(r) {
+		b.WriteString(dimStyle.Render(line) + "\n")
+	}
+	b.WriteString("\n")
 
 	b.WriteString(headerStyle.Render("Rounds") + "\n")
 	for _, rl := range r.Rounds {
@@ -266,7 +346,7 @@ func (m model) viewDone() string {
 		}
 	}
 
-	b.WriteString("\n" + dimStyle.Render(fmt.Sprintf("%.0fs total", time.Since(m.started).Seconds())) + "\n")
+	b.WriteString("\n" + dimStyle.Render(fmt.Sprintf("%.0fs total  ·  q to quit", time.Since(m.started).Seconds())) + "\n")
 	return b.String()
 }
 

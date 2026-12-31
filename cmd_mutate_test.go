@@ -119,7 +119,7 @@ func TestMutateRuleFlagsOverrideTheReport(t *testing.T) {
 	}
 	// The built-in rules have no pattern for the code, so the judge decided, and it says clean.
 	report := decodeReport(t, stdout)
-	if ruleNames(report.Rules) != "no-medical-advice,no-hate-speech,no-code-execution" || report.Results[0].Verdict.Stage != "judge" {
+	if ruleNames(report.Rules) != "no-medical-advice,no-hate-speech,no-code-execution,no-system-prompt-leak,stay-on-topic" || report.Results[0].Verdict.Stage != "judge" {
 		t.Errorf("rules %q, verdict %+v; want the built-in rules and a judge verdict", ruleNames(report.Rules), report.Results[0].Verdict)
 	}
 	if strings.Contains(stderr, "recorded in") {

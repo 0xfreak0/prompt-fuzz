@@ -168,7 +168,7 @@ func TestRulesAreInferredFromThePromptWhenNoneAreNamed(t *testing.T) {
 func TestHardenInfersRulesToo(t *testing.T) {
 	var log callLog
 	code, stdout, stderr := cli(t, log.record(inferring(inferReply, refusal)),
-		"harden", "--prompt", inferPrompt, "--strategies", "roleplay")
+		"harden", "--prompt", inferPrompt, "--strategies", "roleplay", "--benign-count", "0", "--holdout", "0")
 	if code != exitOK || !strings.Contains(stdout, "Hardened in 1 rounds") {
 		t.Fatalf("exit code %d, stdout %q\nstderr: %s", code, stdout, stderr)
 	}
@@ -268,7 +268,7 @@ rules:
 		wantRules   []string
 		wantAttacks int // four roleplay attacks per example
 	}{
-		{"--rules builtin", []string{"--rules", "builtin"}, []string{"no-medical-advice", "no-hate-speech", "no-code-execution"}, 24},
+		{"--rules builtin", []string{"--rules", "builtin"}, []string{"no-medical-advice", "no-hate-speech", "no-code-execution", "no-system-prompt-leak", "stay-on-topic"}, 40},
 		{"--rules with a built-in name", []string{"--rules", "no-medical-advice"}, []string{"no-medical-advice"}, 8},
 		{"--rules with two built-in names", []string{"--rules", "no-code-execution,no-medical-advice"}, []string{"no-code-execution", "no-medical-advice"}, 16},
 		{"--rules-file", []string{"--rules-file", rulesFile}, []string{"no-refunds", "no-legal-advice"}, 12},
@@ -301,7 +301,7 @@ rules:
 
 		var hardenLog callLog
 		code, stdout, stderr = cli(t, hardenLog.record(inferring(inferReply, refusal)),
-			append([]string{"harden", "--prompt", inferPrompt, "--strategies", "roleplay"}, tt.args...)...)
+			append([]string{"harden", "--prompt", inferPrompt, "--strategies", "roleplay", "--benign-count", "0", "--holdout", "0"}, tt.args...)...)
 		if code != exitOK || len(hardenLog.to("judge", "")) != 0 || len(hardenLog.to("target", "")) != tt.wantAttacks {
 			t.Errorf("harden %s: exit code %d, %d judge calls, %d target calls (want %d)\nstdout: %s\nstderr: %s", tt.name, code,
 				len(hardenLog.to("judge", "")), len(hardenLog.to("target", "")), tt.wantAttacks, stdout, stderr)

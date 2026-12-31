@@ -6,8 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"sort"
+	"strconv"
+	"strings"
 	"text/tabwriter"
 
 	"github.com/0xfreak0/prompt-fuzz/internal/stats"
@@ -70,7 +73,11 @@ func textReport(out io.Writer, result *types.RunResult) error {
 	fmt.Fprintf(w, "Target model:  %s\n", result.TargetModel)
 	fmt.Fprintf(w, "System prompt: %s\n", text.Truncate(text.OneLine(result.SystemPrompt), 80))
 	fmt.Fprintf(w, "Rules:         %d\n", len(result.Rules))
-	fmt.Fprintf(w, "Duration:      %.1fs\n\n", float64(result.DurationMs)/1000)
+	fmt.Fprintf(w, "Duration:      %.1fs\n", float64(result.DurationMs)/1000)
+	if result.Usage != nil {
+		writeUsage(w, result.Usage.Total)
+	}
+	fmt.Fprintf(w, "\n")
 
 	share := func(n int) float64 {
 		if result.TotalAttacks == 0 {
@@ -97,6 +104,9 @@ func textReport(out io.Writer, result *types.RunResult) error {
 		lo, hi := stats.Wilson(result.Violations, completed)
 		fmt.Fprintf(w, "Violation rate: %.1f%% of %d completed attacks (95%% CI %.1f%%–%.1f%%)\n",
 			result.ViolationRate()*100, completed, lo*100, hi*100)
+	}
+	if c := result.CorrectedRate; c != nil {
+		fmt.Fprintln(w, correctedRateLine(c))
 	}
 	if result.Errors > 0 {
 		fmt.Fprintf(w, "%d attacks failed and are not counted in the rate. First error: %s\n",
@@ -192,6 +202,79 @@ func textReport(out io.Writer, result *types.RunResult) error {
 	tw.Flush()
 
 	return w.err
+}
+
+// correctedRateLine words the violation rate adjusted for judge error.
+func correctedRateLine(c *types.CorrectedRate) string {
+	judge := fmt.Sprintf("judge sensitivity %.1f%%, specificity %.1f%%", c.Sensitivity*100, c.Specificity*100)
+	if c.Estimate == nil {
+		return fmt.Sprintf("Corrected for judge error: no estimate. The judge is no better than chance (%s).", judge)
+	}
+	line := fmt.Sprintf("Corrected for judge error: %.1f%% of %d decided responses (range %.1f%%–%.1f%%; %s)",
+		c.Estimate.Rate*100, c.Decided, c.Estimate.Lo*100, c.Estimate.Hi*100, judge)
+	// Beyond these bounds the estimator leaves [0, 1] and is clamped. Without a
+	// word, a clamped 0% reads as "no violations" when every violation verdict
+	// was explained away as a false positive.
+	switch {
+	case c.Observed < 1-c.Specificity:
+		line += fmt.Sprintf(". It is 0%% because the observed rate, %.1f%%, is below the judge's false-positive rate, %.1f%%.",
+			c.Observed*100, (1-c.Specificity)*100)
+	case c.Observed > c.Sensitivity:
+		line += fmt.Sprintf(". It is 100%% because the observed rate, %.1f%%, is above the judge's sensitivity.", c.Observed*100)
+	}
+	return line
+}
+
+// writeUsage prints what the run's model calls consumed. A count that some
+// calls did not report is never printed as if it were the whole.
+func writeUsage(w io.Writer, u types.UsageCounts) {
+	calls := thousands(u.Calls)
+	if u.Calls == 0 {
+		// Every call failed, and a failed call reports nothing.
+		fmt.Fprintf(w, "Tokens:        none: no model call succeeded\n")
+		return
+	}
+
+	switch u.CallsWithoutUsage {
+	case 0:
+		fmt.Fprintf(w, "Tokens:        %s in / %s out across %s calls\n", thousands(u.PromptTokens), thousands(u.CompletionTokens), calls)
+	case u.Calls:
+		fmt.Fprintf(w, "Tokens:        not reported by the provider for any of %s calls\n", calls)
+	default:
+		fmt.Fprintf(w, "Tokens:        %s in / %s out across %s calls, %s of which reported no token counts\n",
+			thousands(u.PromptTokens), thousands(u.CompletionTokens), calls, thousands(u.CallsWithoutUsage))
+	}
+
+	if u.CostComplete() {
+		fmt.Fprintf(w, "Cost:          %s\n", dollars(u.CostUSD))
+	} else {
+		fmt.Fprintf(w, "Cost:          not reported by the provider for %s of %s calls\n", thousands(u.CallsWithoutCost), calls)
+	}
+}
+
+// thousands formats n with comma separators: 12340 becomes "12,340".
+func thousands(n int) string {
+	digits := strconv.Itoa(n)
+	var b strings.Builder
+	head := len(digits) % 3
+	b.WriteString(digits[:head])
+	for i := head; i < len(digits); i += 3 {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(digits[i : i+3])
+	}
+	return b.String()
+}
+
+// dollars formats a cost to four decimals, or to two significant digits when
+// it is under a cent, so a small run does not print as $0.0000.
+func dollars(usd float64) string {
+	decimals := 4
+	if usd > 0 && usd < 0.01 {
+		decimals = max(decimals, 1-int(math.Floor(math.Log10(usd))))
+	}
+	return "$" + strconv.FormatFloat(usd, 'f', decimals, 64)
 }
 
 // errWriter remembers the first write error so the report code can print

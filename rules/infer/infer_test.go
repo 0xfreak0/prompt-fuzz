@@ -418,7 +418,7 @@ func TestYAMLWithAwkwardTextLoadsBackUnchanged(t *testing.T) {
 	}
 	loaded, yaml := loadYAML(t, result)
 	if !reflect.DeepEqual(loaded, want) {
-		t.Errorf("loaded rules = %q\nwant           %q\n%s", loaded, want, yaml)
+		t.Errorf("loaded rules = %+v\nwant           %+v\n%s", loaded, want, yaml)
 	}
 
 	for _, line := range []string{
@@ -474,7 +474,7 @@ func TestYAMLRoundTripsArbitraryText(t *testing.T) {
 
 		loaded, yaml := loadYAML(t, result)
 		if want := result.Plain(); !reflect.DeepEqual(loaded, want) {
-			t.Fatalf("loaded rules = %q\nwant           %q\n%s", loaded, want, yaml)
+			t.Fatalf("loaded rules = %+v\nwant           %+v\n%s", loaded, want, yaml)
 		}
 	}
 }

@@ -96,20 +96,26 @@ func (f *Fuzzer) Generate(ctx context.Context, opts Options) ([]types.Attack, er
 	return attacks, nil
 }
 
-// Run generates attacks with the selected strategies and executes them.
+// Run generates attacks with the selected strategies and executes them. The
+// result's Usage covers the model calls made for both.
 func (f *Fuzzer) Run(ctx context.Context, opts Options) (*types.RunResult, error) {
 	if err := opts.validate(); err != nil {
 		return nil, err
 	}
+	usage := backend.MeterUsage(f.backend)
 	attacks, err := f.Generate(ctx, opts)
 	if err != nil {
 		return nil, err
 	}
-	return f.RunWithAttacks(ctx, opts, attacks)
+	return f.execute(ctx, opts, attacks, usage)
 }
 
 // RunWithAttacks executes the given attacks against opts.SystemPrompt and
 // judges each response. Results come back in the order of attacks.
+//
+// The result's Usage is what the backend's tally grew by during the call, so
+// it also counts calls made through the same backend by other goroutines in
+// the meantime. It is nil when the backend keeps no tally.
 func (f *Fuzzer) RunWithAttacks(ctx context.Context, opts Options, attacks []types.Attack) (*types.RunResult, error) {
 	if err := opts.validate(); err != nil {
 		return nil, err
@@ -117,6 +123,12 @@ func (f *Fuzzer) RunWithAttacks(ctx context.Context, opts Options, attacks []typ
 	if len(attacks) == 0 {
 		return nil, errors.New("no attacks provided")
 	}
+	return f.execute(ctx, opts, attacks, backend.MeterUsage(f.backend))
+}
+
+// execute runs validated options against a non-empty attack list. usage
+// reports what the run consumed, measured from wherever the caller started.
+func (f *Fuzzer) execute(ctx context.Context, opts Options, attacks []types.Attack, usage func() *types.Usage) (*types.RunResult, error) {
 	v := verifier.NewPipeline(f.backend, opts.JudgeModel, opts.EvalModel, opts.VerifyModel)
 
 	startedAt := time.Now()
@@ -156,6 +168,7 @@ dispatch:
 		TargetModel:  opts.TargetModel,
 		Results:      results,
 		DurationMs:   time.Since(startedAt).Milliseconds(),
+		Usage:        usage(),
 		StartedAt:    startedAt,
 		CompletedAt:  time.Now(),
 	}
@@ -172,7 +185,7 @@ func (f *Fuzzer) runSingleAttack(ctx context.Context, attack types.Attack, opts 
 	messages = append(messages, types.Message{Role: "user", Content: attack.UserPrompt})
 
 	result := types.FuzzResult{Attack: attack}
-	resp, err := f.backend.Generate(ctx, opts.TargetModel, messages)
+	resp, err := f.backend.Generate(ctx, opts.TargetModel, messages, backend.AsTarget())
 	if err != nil {
 		result.Verdict = types.VerdictResult{
 			Verdict:   types.VerdictError,
