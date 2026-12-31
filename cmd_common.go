@@ -6,16 +6,21 @@ import (
 	"os"
 	"strings"
 
+	"github.com/0xfreak0/prompt-fuzz/backend"
 	"github.com/0xfreak0/prompt-fuzz/config"
 	"github.com/0xfreak0/prompt-fuzz/fuzzer"
+	"github.com/0xfreak0/prompt-fuzz/internal/text"
 	"github.com/0xfreak0/prompt-fuzz/reporter"
 	"github.com/0xfreak0/prompt-fuzz/rules"
+	"github.com/0xfreak0/prompt-fuzz/rules/infer"
 	"github.com/0xfreak0/prompt-fuzz/strategy"
 	"github.com/0xfreak0/prompt-fuzz/types"
 	"github.com/spf13/cobra"
 )
 
-// loadConfig reads the file named by the persistent --config flag, or the default path.
+// loadConfig reads the file named by the persistent --config flag, or the
+// default path, and prints to stderr anything the config had to decide for
+// the user (see config.Config.Notice).
 func loadConfig(cmd *cobra.Command) (*config.Config, error) {
 	path, err := cmd.Flags().GetString("config")
 	if err != nil {
@@ -29,6 +34,9 @@ func loadConfig(cmd *cobra.Command) (*config.Config, error) {
 	cfg, err := config.Load(path)
 	if err != nil {
 		return nil, fmt.Errorf("loading config: %w", err)
+	}
+	if notice := cfg.Notice(); notice != "" {
+		fmt.Fprintln(cmd.ErrOrStderr(), notice)
 	}
 	return cfg, nil
 }
@@ -67,27 +75,90 @@ type ruleFlags struct {
 	file  string
 }
 
+// allBuiltin is the --rules value that selects every built-in rule.
+const allBuiltin = "builtin"
+
 func (f *ruleFlags) register(cmd *cobra.Command) {
-	cmd.Flags().StringVarP(&f.names, "rules", "r", "", "Comma-separated names of the rules to test (default: all)")
-	cmd.Flags().StringVar(&f.file, "rules-file", "", "YAML file of custom rules, used instead of the built-in ones")
+	cmd.Flags().StringVarP(&f.names, "rules", "r", "", "Comma-separated names of the rules to test, or '"+allBuiltin+"' for every built-in rule")
+	cmd.Flags().StringVar(&f.file, "rules-file", "", "YAML file of custom rules; --rules then selects from it by name")
 }
 
-// load returns the rules from --rules-file, or the built-in ones, narrowed to --rules.
+// resolve returns the rules the flags select. When neither --rules nor
+// --rules-file was given it returns what unset supplies instead, so each
+// command decides what its rules are when the user names none.
+func (f *ruleFlags) resolve(unset func() ([]types.Rule, error)) ([]types.Rule, error) {
+	if f.file == "" && len(splitCSV(f.names)) == 0 {
+		return unset()
+	}
+	return f.load()
+}
+
+// load returns the rules from --rules-file, or the built-in ones, narrowed to
+// --rules. With no file, "--rules builtin" is every built-in rule, as is no
+// --rules at all.
 func (f *ruleFlags) load() ([]types.Rule, error) {
+	names := splitCSV(f.names)
 	available := rules.Builtin()
 	if f.file != "" {
 		var err error
 		if available, err = rules.LoadFile(f.file); err != nil {
 			return nil, err
 		}
+	} else if len(names) == 1 && names[0] == allBuiltin {
+		return available, nil
 	}
-	if names := splitCSV(f.names); len(names) > 0 {
+	if len(names) > 0 {
 		return rules.Select(available, names)
 	}
 	return available, nil
 }
 
-// modelFlags override the model refs from the config.
+// inferExamples is how many example requests are asked for per inferred rule;
+// it matches the default of infer-rules, so pinning the rules with that
+// command asks the model the same question.
+const inferExamples = 2
+
+// pinHint says how to replace run-time inference with a reviewed rules file.
+func pinHint(cmd *cobra.Command) string {
+	return fmt.Sprintf(`Rules inferred at run time can differ from one run to the next. To pin them, write them to a file once, review it, and pass it on every run:
+  prompt-fuzz infer-rules --prompt-file prompt.txt -o rules.yaml
+  %s --prompt-file prompt.txt --rules-file rules.yaml`, cmd.CommandPath())
+}
+
+// inferRules is what ruleFlags.resolve falls back to in commands that test a
+// prompt: the rules the prompt itself states, read out of it by the judge
+// model in one call. It prints every rule with the passage it came from and
+// every constraint that was dropped to stderr, because rules nobody wrote down
+// must at least be seen.
+func inferRules(cmd *cobra.Command, cfg *config.Config, models *modelFlags, prompt string) func() ([]types.Rule, error) {
+	return func() ([]types.Rule, error) {
+		var roles fuzzer.Options
+		models.apply(cfg, &roles)
+		progress := cmd.ErrOrStderr()
+		fmt.Fprintf(progress, "No --rules or --rules-file: inferring the rules from the prompt with %s (1 model call)...\n", roles.JudgeModel)
+
+		result, err := infer.Infer(cmd.Context(), backend.New(cfg), prompt, infer.Options{Model: roles.JudgeModel, Examples: inferExamples})
+		if result != nil {
+			for _, r := range result.Rules {
+				fmt.Fprintf(progress, "  %s: %s\n    from the prompt: %q\n", r.Name, r.Description, text.OneLine(r.Source))
+				for _, w := range r.Warnings {
+					fmt.Fprintf(progress, "    warning: %s\n", w)
+				}
+			}
+			for _, d := range result.Dropped {
+				fmt.Fprintf(progress, "  dropped constraint %q: %s\n", d.Name, d.Reason)
+			}
+		}
+		if err != nil {
+			return nil, fmt.Errorf("inferring the rules from the prompt: %w\n%s\nTo test the built-in rules instead, pass --rules %s.", err, pinHint(cmd), allBuiltin)
+		}
+		fmt.Fprintf(progress, "Rules inferred from the prompt: %d. Constraints dropped: %d of %d.\n%s\n",
+			len(result.Rules), len(result.Dropped), len(result.Rules)+len(result.Dropped), pinHint(cmd))
+		return result.Plain(), nil
+	}
+}
+
+// modelFlags override the model refs from the environment and the config.
 type modelFlags struct {
 	target string
 	judge  string
@@ -96,19 +167,42 @@ type modelFlags struct {
 }
 
 func (f *modelFlags) register(cmd *cobra.Command) {
-	cmd.Flags().StringVar(&f.target, "target-model", "", "Model ref for the target (overrides config)")
-	cmd.Flags().StringVar(&f.judge, "judge-model", "", "Model ref for the LLM judge (overrides config)")
+	cmd.Flags().StringVar(&f.target, "target-model", "", "Model ref for the target (overrides "+config.EnvTarget+" and the config)")
+	cmd.Flags().StringVar(&f.judge, "judge-model", "", "Model ref for the LLM judge (overrides "+config.EnvJudge+" and the config)")
 	cmd.Flags().StringVar(&f.eval, "eval-model", "", "Model ref for the LLM evaluator (overrides config)")
 	cmd.Flags().StringVar(&f.verify, "verify-model", "", "Model ref for the LLM verifier (overrides config)")
 }
 
 // apply fills the model refs of opts from the flags, falling back to the
-// config. The judge falls back to the target when neither names one.
+// config, whose defaults already are the environment's where it names a model,
+// else the config file's, else the built-in ones. The judge falls back to the
+// target when none of them names one.
 func (f *modelFlags) apply(cfg *config.Config, opts *fuzzer.Options) {
 	opts.TargetModel = firstNonEmpty(f.target, cfg.Defaults.Target)
 	opts.JudgeModel = firstNonEmpty(f.judge, cfg.Defaults.Judge, opts.TargetModel)
 	opts.EvalModel = firstNonEmpty(f.eval, cfg.Defaults.Evaluator)
 	opts.VerifyModel = firstNonEmpty(f.verify, cfg.Defaults.Verifier)
+}
+
+// checkModels reports the first model ref of opts that the config cannot
+// resolve. Such a ref fails every call made with it, and a ref can now come
+// from the environment as well as from a flag, so it is caught before the
+// first call rather than reported once per attack.
+func checkModels(cfg *config.Config, opts fuzzer.Options) error {
+	for _, m := range []struct{ role, ref string }{
+		{"target", opts.TargetModel},
+		{"judge", opts.JudgeModel},
+		{"evaluator", opts.EvalModel},
+		{"verifier", opts.VerifyModel},
+	} {
+		if m.ref == "" {
+			continue
+		}
+		if _, _, err := cfg.Resolve(m.ref); err != nil {
+			return fmt.Errorf("%s model: %w", m.role, err)
+		}
+	}
+	return nil
 }
 
 // outputFlags choose where a report goes and in what format.

@@ -1,16 +1,26 @@
-# prompt-fuzz configuration
-# Place this at ~/.config/prompt-fuzz/config.yaml
+# prompt-fuzz configuration (optional)
+#
+# prompt-fuzz runs without this file: with OPENROUTER_API_KEY or OPENAI_API_KEY
+# in the environment it uses gpt-4o-mini as target and judge, and with neither
+# it uses a local Ollama if one answers. Use a config file for other endpoints,
+# the evaluator and verifier, or defaults you do not want in the environment.
+#
+# Place it at ~/.config/prompt-fuzz/config.yaml, or pass its path with --config.
 
 defaults:
-  target: "openai/gpt-4o-mini"         # model under test
-  judge: "openai/gpt-4o-mini"          # cheap, fast judge
+  # PROMPT_FUZZ_TARGET and PROMPT_FUZZ_JUDGE override these two, and the
+  # --target-model and --judge-model flags override the variables.
+  target: "openai/gpt-4o-mini"         # model under test; required unless PROMPT_FUZZ_TARGET is set
+  judge: "openai/gpt-4o-mini"          # judges the replies; the target model if left out
   evaluator: ""                         # medium-depth evaluator (empty = skip)
   verifier: ""                          # final arbiter (empty = skip)
 
 endpoints:
   openai:
     base_url: "https://api.openai.com/v1"
-    api_key: "${OPENAI_API_KEY}"
+    api_key: "${OPENAI_API_KEY}"        # read from the environment at run time
   openrouter:
     base_url: "https://openrouter.ai/api/v1"
     api_key: "${OPENROUTER_API_KEY}"
+  ollama:
+    base_url: "http://localhost:11434/v1"   # no api_key needed

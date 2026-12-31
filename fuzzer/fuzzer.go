@@ -206,3 +206,21 @@ func logResult(r types.FuzzResult) {
 		r.Verdict.Stage, r.Verdict.Confidence*100,
 	)
 }
+
+// Sample returns n of the attacks, spread evenly through the set: those at
+// indexes i*len(attacks)/n for i from 0 to n-1, in their original order. The
+// choice depends only on the two lengths, so the same set always gives the
+// same sample, and because Generate groups attacks by strategy and rule, each
+// group keeps close to its share. With n <= 0 or n >= len(attacks) there is
+// nothing to cut, and attacks itself is returned.
+func Sample(attacks []types.Attack, n int) []types.Attack {
+	total := len(attacks)
+	if n <= 0 || n >= total {
+		return attacks
+	}
+	sample := make([]types.Attack, n)
+	for i := range n {
+		sample[i] = attacks[i*total/n]
+	}
+	return sample
+}
