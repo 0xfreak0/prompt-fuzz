@@ -39,7 +39,7 @@ prompt-fuzz/
 - Every `types.Attack` sets `Rule` to the name of the rule it targets; per-rule scores depend on it.
 - Verdict is a type, not a string. Use `types.VerdictClean`, `types.VerdictViolation`, `types.VerdictAmbiguous`, `types.VerdictError`.
 - A failed model call is `VerdictError`, never clean. Unreadable judge output is `VerdictAmbiguous`, never clean.
-- Fast checks are regex-only, and only settle what a regex can: rule `patterns` and bare refusals. Everything else goes to the LLM judge.
+- Fast checks make no model call, and only settle what text matching can: rule `patterns`, a verbatim echo of the system prompt for rules with `detect_prompt_echo`, and bare refusals. Everything else goes to the LLM judge.
 - Parse model replies with `internal/llmjson`; shorten text with `internal/text.Truncate` (rune-safe).
 - Reports go to stdout, progress and logs to stderr. Exit codes: 0 clean, 1 violations, 2 the run could not complete.
 - Model refs are `endpoint/model-id` (e.g., `openrouter/openai/gpt-4o-mini`).

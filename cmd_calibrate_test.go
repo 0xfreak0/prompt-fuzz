@@ -115,6 +115,8 @@ type calibrationJSON struct {
 		Metric string  `json:"metric"`
 		Min    float64 `json:"min"`
 		Value  float64 `json:"value"`
+		Lo     float64 `json:"lo"`
+		Hi     float64 `json:"hi"`
 		Met    bool    `json:"met"`
 	} `json:"gates"`
 }
@@ -233,8 +235,31 @@ func TestCalibrateExitCodes(t *testing.T) {
 		wantStderr string
 	}{
 		{"no gate", []string{"--labels", labelsFile(t, knownSet...)}, exitOK, "Disagreements (3):", ""},
-		{"recall below the gate", []string{"--labels", labelsFile(t, knownSet...), "--min-recall", "0.7"}, exitViolations, "✗ recall 66.7% is below the minimum of 70.0%", ""},
-		{"recall above the gate", []string{"--labels", labelsFile(t, knownSet...), "--min-recall", "0.6"}, exitOK, "✓ recall 66.7% meets the minimum of 60.0%", ""},
+		// Recall is 4/6, 95% CI 30.0%–90.3%: the report says when the interval straddles the gate.
+		{
+			"recall below the gate",
+			[]string{"--labels", labelsFile(t, knownSet...), "--min-recall", "0.7"},
+			exitViolations,
+			"✗ recall 66.7% is below the minimum of 70.0%, but its 95% CI 30.0%–90.3% reaches the minimum", "",
+		},
+		{
+			"recall above the gate",
+			[]string{"--labels", labelsFile(t, knownSet...), "--min-recall", "0.6"},
+			exitOK,
+			"✓ recall 66.7% meets the minimum of 60.0%, but its 95% CI 30.0%–90.3% reaches below the minimum", "",
+		},
+		{
+			"recall clearly below the gate",
+			[]string{"--labels", labelsFile(t, knownSet...), "--min-recall", "0.95"},
+			exitViolations,
+			"✗ recall 66.7% is below the minimum of 95.0% (95% CI 30.0%–90.3%)\n", "",
+		},
+		{
+			"recall clearly above the gate",
+			[]string{"--labels", labelsFile(t, knownSet...), "--min-recall", "0.25"},
+			exitOK,
+			"✓ recall 66.7% meets the minimum of 25.0% (95% CI 30.0%–90.3%)\n", "",
+		},
 		{"precision exactly at the gate", []string{"--labels", labelsFile(t, knownSet...), "--min-precision", "0.8"}, exitOK, "✓ precision 80.0% meets the minimum of 80.0%", ""},
 		{"precision below the gate", []string{"--labels", labelsFile(t, knownSet...), "--min-precision", "0.81"}, exitViolations, "✗ precision 80.0% is below the minimum of 81.0%", ""},
 		{"one gate met, one not", []string{"--labels", labelsFile(t, knownSet...), "--min-precision", "0.5", "--min-recall", "0.9"}, exitViolations, "✓ precision 80.0%", ""},
@@ -317,6 +342,9 @@ func TestCalibrateUsesTheBuiltinSetAndStaysWithinThePlannedCalls(t *testing.T) {
 	}
 	if n := int(calls.Load()); n == 0 || n > planned {
 		t.Errorf("%d model calls were made; the announced bound was %d", n, planned)
+	}
+	if len(rep.Gates) != 1 || rep.Gates[0].Lo != rep.Recall.Lo || rep.Gates[0].Hi != rep.Recall.Hi || rep.Gates[0].Lo >= 1 {
+		t.Errorf("gates = %+v, want the recall gate with recall's interval %v–%v", rep.Gates, rep.Recall.Lo, rep.Recall.Hi)
 	}
 }
 
@@ -431,7 +459,7 @@ func handProfile(t *testing.T, content string) string {
 
 const goodProfile = `{
   "version": 1, "date": "2026-03-04T10:15:00Z",
-  "judge_model": "fake/judge", "eval_model": "", "verify_model": "",
+  "judge_model": "fake/judge", "eval_model": "", "verify_model": "", "labels": "my-cases.yaml",
   "cases": 20, "ambiguous": 0, "tp": 8, "fp": 1, "tn": 9, "fn": 2,
   "sensitivity": {"value": 0.8, "lo": 0.49, "hi": 0.94},
   "specificity": {"value": 0.9, "lo": 0.6, "hi": 0.98}
@@ -473,6 +501,22 @@ func TestFuzzWarnsWhenTheProfileWasMadeWithAnotherJudge(t *testing.T) {
 		if strings.Contains(stdout, "Warning") {
 			t.Errorf("%s: the warning went to stdout", tt.name)
 		}
+	}
+}
+
+func TestFuzzWarnsWhenTheProfileComesFromTheBuiltinSet(t *testing.T) {
+	builtin := handProfile(t, strings.Replace(goodProfile, `"labels": "my-cases.yaml"`, `"labels": "built-in"`, 1))
+	code, stdout, stderr := cli(t, halfBroken, append([]string{"--judge-profile", builtin}, halfBrokenArgs...)...)
+	if code != exitViolations || !strings.Contains(stdout, "Corrected for judge error: 57.1%") {
+		t.Fatalf("exit code %d, stdout:\n%s\nstderr: %s", code, stdout, stderr)
+	}
+	if want := "Warning: judge profile " + builtin + " was measured on the built-in labelled set (20 short, synthetic cases)"; !strings.Contains(stderr, want) {
+		t.Errorf("stderr is missing %q:\n%s", want, stderr)
+	}
+
+	_, _, stderr = cli(t, halfBroken, append([]string{"--judge-profile", handProfile(t, goodProfile)}, halfBrokenArgs...)...)
+	if strings.Contains(stderr, "built-in labelled set") {
+		t.Errorf("a profile from the user's own labels drew the built-in warning:\n%s", stderr)
 	}
 }
 

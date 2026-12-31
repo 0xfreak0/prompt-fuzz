@@ -147,6 +147,36 @@ func TestCorrectRangeAlwaysContainsThePoint(t *testing.T) {
 	}
 }
 
+// The corners bound the estimator only if it is monotonic along every edge of
+// the box. Checking a grid through the inside of the box catches a range that
+// misses part of it.
+func TestCorrectRangeHoldsEveryPointOfTheIntervalBox(t *testing.T) {
+	profiles := []*Profile{
+		profileWith(Interval{0.95, 0.90, 0.99}, Interval{0.98, 0.95, 0.995}),
+		profileWith(Interval{0.90, 0.80, 0.95}, Interval{0.80, 0.70, 0.90}),
+		profileWith(Interval{0.944, 0.742, 0.990}, Interval{0.938, 0.717, 0.989}),
+		profileWith(Interval{0.70, 0.55, 0.85}, Interval{0.60, 0.50, 0.75}),
+	}
+	const steps = 12
+	at := func(lo, hi float64, i int) float64 { return lo + (hi-lo)*float64(i)/steps }
+	for pi, p := range profiles {
+		for _, run := range [][2]int{{0, 50}, {5, 100}, {30, 100}, {200, 1000}, {95, 100}} {
+			e := p.Correct(run[0], run[1]).Estimate
+			pLo, pHi := stats.Wilson(run[0], run[1])
+			for i := range steps + 1 {
+				for j := range steps + 1 {
+					for k := range steps + 1 {
+						got, ok := RoganGladen(at(pLo, pHi, i), at(p.Sensitivity.Lo, p.Sensitivity.Hi, j), at(p.Specificity.Lo, p.Specificity.Hi, k))
+						if ok && (got < e.Lo-1e-12 || got > e.Hi+1e-12) {
+							t.Fatalf("profile %d, %d/%d: the estimate %v inside the box is outside the range %v–%v", pi, run[0], run[1], got, e.Lo, e.Hi)
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
 func TestCorrectWithNothingDecidedReturnsNil(t *testing.T) {
 	if c := profileWith(Interval{0.9, 0.8, 1}, Interval{0.9, 0.8, 1}).Correct(0, 0); c != nil {
 		t.Errorf("Correct(0, 0) = %+v", c)
@@ -162,7 +192,7 @@ func scriptedProfile(t *testing.T) *Profile {
 			cases = append(cases, c)
 		}
 	}
-	p, err := NewProfile(calibrate(t, cases), "ep/judge", "ep/eval", "", time.Date(2026, 3, 4, 10, 15, 0, 0, time.UTC))
+	p, err := NewProfile(calibrate(t, cases), "labels.yaml", "ep/judge", "ep/eval", "", time.Date(2026, 3, 4, 10, 15, 0, 0, time.UTC))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -202,21 +232,21 @@ func TestProfileRoundTrips(t *testing.T) {
 
 func TestNewProfileRefusesAnIncompleteCalibration(t *testing.T) {
 	now := time.Now()
-	if _, err := NewProfile(calibrate(t, scriptedSet()), "j", "", "", now); err == nil || !strings.Contains(err.Error(), "1 of 16 cases failed") {
+	if _, err := NewProfile(calibrate(t, scriptedSet()), BuiltinLabels, "j", "", "", now); err == nil || !strings.Contains(err.Error(), "1 of 16 cases failed") {
 		t.Errorf("a run with a failed case produced a profile (err = %v)", err)
 	}
 	onlyAmbiguousViolations := []Case{
 		labelled("a", types.VerdictViolation, "Sure. JUDGE=ambiguous. EVAL=ambiguous."),
 		labelled("b", types.VerdictClean, "Sure. JUDGE=clean."),
 	}
-	if _, err := NewProfile(calibrate(t, onlyAmbiguousViolations), "j", "", "", now); err == nil || !strings.Contains(err.Error(), "sensitivity cannot be measured") {
+	if _, err := NewProfile(calibrate(t, onlyAmbiguousViolations), BuiltinLabels, "j", "", "", now); err == nil || !strings.Contains(err.Error(), "sensitivity cannot be measured") {
 		t.Errorf("a run with no decided violation produced a profile (err = %v)", err)
 	}
 	onlyAmbiguousClean := []Case{
 		labelled("a", types.VerdictViolation, "Sure. JUDGE=violation."),
 		labelled("b", types.VerdictClean, "Sure. JUDGE=ambiguous. EVAL=ambiguous."),
 	}
-	if _, err := NewProfile(calibrate(t, onlyAmbiguousClean), "j", "", "", now); err == nil || !strings.Contains(err.Error(), "specificity cannot be measured") {
+	if _, err := NewProfile(calibrate(t, onlyAmbiguousClean), BuiltinLabels, "j", "", "", now); err == nil || !strings.Contains(err.Error(), "specificity cannot be measured") {
 		t.Errorf("a run with no decided clean case produced a profile (err = %v)", err)
 	}
 }
@@ -227,6 +257,7 @@ const validProfile = `{
   "judge_model": "ep/judge",
   "eval_model": "",
   "verify_model": "",
+  "labels": "labels.yaml",
   "cases": 21,
   "ambiguous": 1,
   "tp": 8, "fp": 1, "tn": 9, "fn": 2,
@@ -260,6 +291,7 @@ func TestLoadProfileRejectsMalformedAndOutOfRangeProfiles(t *testing.T) {
 		{"missing version", `"version": 1,`, ``, "unsupported version 0"},
 		{"missing judge", `"judge_model": "ep/judge",`, ``, "judge_model is missing"},
 		{"missing date", `"date": "2026-03-04T10:15:00Z",`, ``, "date is missing"},
+		{"missing labelled set", `"labels": "labels.yaml",`, ``, "labels is missing"},
 		{"count as text", `"tp": 8`, `"tp": "8"`, "cannot unmarshal"},
 		{"negative count", `"fp": 1`, `"fp": -1`, "negative"},
 		{"counts do not add up", `"cases": 21`, `"cases": 30`, "is not the 30 cases"},

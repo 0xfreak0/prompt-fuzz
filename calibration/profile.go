@@ -17,6 +17,10 @@ import (
 // profileVersion is the format version Profile is written with.
 const profileVersion = 1
 
+// BuiltinLabels names the built-in labelled set in reports and profiles, where
+// a user's set is named by its file path.
+const BuiltinLabels = "built-in"
+
 // Interval is a measured rate with its 95% interval.
 type Interval struct {
 	Value float64 `json:"value"`
@@ -32,6 +36,9 @@ type Profile struct {
 	JudgeModel  string    `json:"judge_model"`
 	EvalModel   string    `json:"eval_model"`   // "" when the stage was not configured
 	VerifyModel string    `json:"verify_model"` // "" when the stage was not configured
+	// Labels is the labelled set the rates were measured on: BuiltinLabels or
+	// the path of the user's file. The rates describe the judge on that set.
+	Labels string `json:"labels"`
 
 	Cases          int `json:"cases"`     // every case in the set
 	Ambiguous      int `json:"ambiguous"` // cases left out of the counts below
@@ -47,7 +54,7 @@ type Profile struct {
 // NewProfile builds a profile from a calibration report. It refuses a report
 // that cannot support one: a run with failed cases is incomplete, and a label
 // with no decided case leaves a rate unmeasured.
-func NewProfile(r *Report, judgeRef, evalRef, verifyRef string, date time.Time) (*Profile, error) {
+func NewProfile(r *Report, labels, judgeRef, evalRef, verifyRef string, date time.Time) (*Profile, error) {
 	switch {
 	case r.Errors > 0:
 		return nil, fmt.Errorf("%d of %d cases failed, so the judge's error rates are not known", r.Errors, r.Cases)
@@ -63,6 +70,7 @@ func NewProfile(r *Report, judgeRef, evalRef, verifyRef string, date time.Time) 
 		JudgeModel:     judgeRef,
 		EvalModel:      evalRef,
 		VerifyModel:    verifyRef,
+		Labels:         labels,
 		Cases:          r.Cases,
 		Ambiguous:      r.Ambiguous,
 		TruePositives:  r.TruePositives,
@@ -85,6 +93,8 @@ func (p *Profile) Validate() error {
 		return errors.New("judge_model is missing")
 	case p.Date.IsZero():
 		return errors.New("date is missing")
+	case p.Labels == "":
+		return errors.New("labels is missing")
 	case min(p.Cases, p.Ambiguous, p.TruePositives, p.FalsePositives, p.TrueNegatives, p.FalseNegatives) < 0:
 		return errors.New("a count is negative")
 	case p.TruePositives+p.FalsePositives+p.TrueNegatives+p.FalseNegatives+p.Ambiguous != p.Cases:
@@ -166,8 +176,12 @@ func RoganGladen(p, se, sp float64) (rate float64, ok bool) {
 //
 // The range comes from evaluating the estimator at every combination of the
 // 95% interval ends of the observed rate, the sensitivity and the specificity.
-// The estimator is monotonic in each of the three, so those corners bound it.
-// If an interval end puts the judge at chance, the range is the whole of [0, 1].
+// While Se + Sp > 1 throughout that box the estimator is monotonic in each of
+// the three, so those corners bound it. If an interval end puts the judge at
+// chance, the range is the whole of [0, 1]. The range is not a confidence
+// interval: it holds the true rate whenever all three intervals hold theirs,
+// which for three independent 95% intervals is about 0.95³ ≈ 86% of the time,
+// and only if the judge errs on the run as often as on the labelled set.
 func (p *Profile) Correct(violations, decided int) *types.CorrectedRate {
 	if decided <= 0 {
 		return nil

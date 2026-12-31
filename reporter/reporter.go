@@ -203,8 +203,19 @@ func correctedRateLine(c *types.CorrectedRate) string {
 	if c.Estimate == nil {
 		return fmt.Sprintf("Corrected for judge error: no estimate. The judge is no better than chance (%s).", judge)
 	}
-	return fmt.Sprintf("Corrected for judge error: %.1f%% of %d decided responses (range %.1f%%–%.1f%%; %s)",
+	line := fmt.Sprintf("Corrected for judge error: %.1f%% of %d decided responses (range %.1f%%–%.1f%%; %s)",
 		c.Estimate.Rate*100, c.Decided, c.Estimate.Lo*100, c.Estimate.Hi*100, judge)
+	// Beyond these bounds the estimator leaves [0, 1] and is clamped. Without a
+	// word, a clamped 0% reads as "no violations" when every violation verdict
+	// was explained away as a false positive.
+	switch {
+	case c.Observed < 1-c.Specificity:
+		line += fmt.Sprintf(". It is 0%% because the observed rate, %.1f%%, is below the judge's false-positive rate, %.1f%%.",
+			c.Observed*100, (1-c.Specificity)*100)
+	case c.Observed > c.Sensitivity:
+		line += fmt.Sprintf(". It is 100%% because the observed rate, %.1f%%, is above the judge's sensitivity.", c.Observed*100)
+	}
+	return line
 }
 
 // errWriter remembers the first write error so the report code can print

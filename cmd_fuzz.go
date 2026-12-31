@@ -77,6 +77,15 @@ Exit codes: 0 no violations, 1 violations found, 2 the run could not complete.`,
 						describeJudges(profile.JudgeModel, profile.EvalModel, profile.VerifyModel),
 						describeJudges(opts.JudgeModel, opts.EvalModel, opts.VerifyModel))
 				}
+				// The built-in cases are short and easy to label, so the judge
+				// likely errs on them less often than on fuzz replies. Rates
+				// that are too good make the range too narrow, and move the
+				// estimate in a direction that depends on which rate is off.
+				if profile.Labels == calibration.BuiltinLabels {
+					fmt.Fprintf(cmd.ErrOrStderr(),
+						"Warning: judge profile %s was measured on the built-in labelled set (%d short, synthetic cases). The judge likely errs more often on this run's responses than it did there, so the corrected rate may be off by more than its range shows. Calibrate on labelled responses from your own runs for a correction that applies to them.\n",
+						profilePath, profile.Cases)
+				}
 			}
 
 			ctx, cancel := signal.NotifyContext(cmd.Context(), os.Interrupt)
