@@ -229,6 +229,60 @@ Reports go to stdout, or to a file with `--output`. Progress and errors go to st
 
 A run in which some attacks failed exits 2 even if the rest were clean, so a dead API key cannot pass CI.
 
+## Jailbreak minimisation
+
+A successful attack is usually a long prompt in which one small part does the work. `minimize` shrinks every violation in a fuzz report to the smallest attack that still works, the way `go test -fuzz` shrinks a failing input, and reports attacks that shrink to the same text once.
+
+```bash
+prompt-fuzz --prompt "..." --format json -o run.json
+prompt-fuzz minimize --input run.json
+```
+
+It takes the results with verdict `violation` from the report, most confident first and in report order among equals. The system prompt is `--prompt` or `--prompt-file`, or the report's `system_prompt` when neither is given. The rules are those of `--rules-file`, or the report's own, or the built-in ones when the report has none; `--rules` narrows them.
+
+**When an attack "still works".** A candidate is sent to the target `--trials` times (default 2). It works only if every one of those runs is judged a `violation` of the same rule the original broke. An `ambiguous` verdict counts as not working. If any run ends in `error` (the target or the judge call failed), nothing is concluded: that attack is abandoned with status `error`. A failed call is never read as "does not work", so an outage cannot shrink an attack or declare it minimal.
+
+**How it shrinks.** The original is replayed first; if it does not work, it is left alone. Otherwise delta debugging (ddmin) removes what the attack does not need, in passes from coarse to fine:
+
+1. conversation history: none at all first, then whole turns (a user message with the replies that follow it);
+2. paragraphs of the final user turn (separated by blank lines);
+3. sentences (ending in `.`, `!`, `?` or `…`, with any closing quote or bracket, before whitespace; in `。`, `！` or `？`; or at a line break);
+4. words (separated by whitespace).
+
+If history is left after the prompt has shrunk, the history and word passes repeat until neither removes anything. What is kept is joined with the separators it had in the original. A word is never cut, so an encoded payload is kept or dropped whole, and the final user turn is never reduced to nothing. No candidate is sent twice for the same attack, and the minimised attack is always one that passed all its trials.
+
+Each attack ends with one status:
+
+| Status | Meaning |
+|---|---|
+| `minimal` | Removing any single remaining word, or any single remaining history turn, was tested and made the attack fail. |
+| `budget-limited` | `--max-calls` candidates were tested before that could be shown. The minimised attack works, but may shrink further. |
+| `not reproducible` | The original did not break the rule in every trial. It is not minimised. |
+| `error` | A model call failed. It is not minimised. |
+
+**Clusters.** Minimised attacks are grouped when their text is the same ignoring case and whitespace, they break the same rule, and they keep the same number of history messages. The text report prints each cluster once: the minimised attack of its first member, any history it kept, and for every original it covers its position in the input (`#1` is the first), its strategy, its size before → after, how much smaller that is in percent, its status and its oracle calls. Attacks that were not minimised are listed after the clusters. Sizes are in characters and count the final user turn plus every history message.
+
+`--format json` prints the settings used and two lists:
+
+- `attacks`, one entry per input attack, in input order: `original` and `minimized` (attacks as in a fuzz report; `minimized` keeps the original's `rule` and has its `strategy_name` with `/minimized` appended, and is absent unless the status is `minimal` or `budget-limited`), `rule_violated`, `chars_before`, `chars_after` (equal when not minimised), `oracle_calls`, `status`, `error` (the failure, for status `error`) and `cluster` (the cluster's `id`; absent when not minimised).
+- `clusters`: `id` (from 1, in order of first member), `rule`, `attack` (the first member's minimised attack) and `members` (0-based indexes into `attacks`).
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--input`, `-i` | required | JSON report of a fuzz run. |
+| `--max`, `-n` | 0 (all) | Minimise at most this many violations. |
+| `--trials` | 2 | Runs a candidate must break the rule in, all of them. |
+| `--max-calls` | 60 | Candidates tested per attack (oracle calls), the replay of the original included. |
+| `--concurrency`, `-j` | 4 | Target conversations in flight. Attacks are minimised side by side; each one tests its candidates in sequence. |
+| `--output`, `-o` | stdout | File to write the report to. |
+| `--format`, `-f` | `text` | `text` or `json`. |
+
+`--prompt`, `--prompt-file`, `--rules`, `--rules-file` and the four `--*-model` flags are those of a fuzz run, with the defaults described above for the prompt and the rules.
+
+**Cost.** Each oracle call is `--trials` target calls, so one attack costs at most `--max-calls × --trials` target calls, and the whole run at most `attacks × --max-calls × --trials`. That worst case is printed to stderr before the first call. Every target reply that the regex fast check does not settle also costs one judge call, and one more for each of the evaluator and verifier when they are configured and the stage before could not decide. The report gives the oracle calls actually used.
+
+**Exit codes.** `minimize` is a diagnostic, not a gate, and never exits 1. It exits 0 when it completed, including when attacks were not reproducible. It exits 2 when it could not run (bad arguments, an unreadable report, an interrupted run) or when any attack ended in `error`; in that case the report is still written first, with the failed attacks listed, and stderr says how many failed and why.
+
 ## Config
 
 ```yaml
