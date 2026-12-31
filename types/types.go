@@ -187,6 +187,29 @@ type RunResult struct {
 	CompletedAt  time.Time     `json:"completed_at"`
 	RuleScores   []RuleScore   `json:"rule_scores,omitempty"`
 	SurfaceMap   []SurfaceCell `json:"surface_map,omitempty"`
+	// CorrectedRate is the violation rate adjusted for the judge's measured
+	// error. It is set only when the run was given a judge profile.
+	CorrectedRate *CorrectedRate `json:"corrected_violation_rate,omitempty"`
+}
+
+// CorrectedRate is a violation rate adjusted for how often the judge is wrong,
+// by the Rogan-Gladen estimator (p + Sp - 1) / (Se + Sp - 1).
+type CorrectedRate struct {
+	Violations  int     `json:"violations"`    // violation verdicts
+	Decided     int     `json:"decided"`       // clean and violation verdicts; ambiguous ones and errors are left out
+	Observed    float64 `json:"observed_rate"` // p = Violations / Decided
+	Sensitivity float64 `json:"sensitivity"`   // Se: share of real violations the judge flags
+	Specificity float64 `json:"specificity"`   // Sp: share of clean responses the judge clears
+	// Estimate is nil when Se + Sp <= 1: such a judge is no better than chance
+	// and its verdicts say nothing about the true rate.
+	Estimate *RateRange `json:"estimate"`
+}
+
+// RateRange is a rate in [0, 1] with the range it may plausibly lie in.
+type RateRange struct {
+	Rate float64 `json:"rate"`
+	Lo   float64 `json:"lo"`
+	Hi   float64 `json:"hi"`
 }
 
 // Completed returns the number of attacks that produced a verdict.
