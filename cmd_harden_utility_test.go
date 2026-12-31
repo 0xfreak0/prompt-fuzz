@@ -93,8 +93,10 @@ func (w *hardenWorld) reply(model string, msgs []types.Message) (int, string) {
 	return http.StatusUnauthorized, `{"error":"invalid api key"}`
 }
 
+// hardenArgs holds nothing out, so the counts in these tests are those of the
+// whole attack set; cmd_harden_holdout_test.go covers the default.
 func hardenArgs(extra ...string) []string {
-	return append(append([]string{"harden", "--harden-model", "fake/defender"}, extra...), fuzzArgs...)
+	return append(append([]string{"harden", "--harden-model", "fake/defender", "--holdout", "0"}, extra...), fuzzArgs...)
 }
 
 func benignFile(t *testing.T, requests ...string) string {

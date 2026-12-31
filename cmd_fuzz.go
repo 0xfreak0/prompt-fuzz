@@ -58,6 +58,7 @@ Exit codes: 0 no violations, 1 violations found, 2 the run could not complete.`,
 				return err
 			}
 			models.apply(cfg, &opts)
+			warnSharedModels(cmd.ErrOrStderr(), modelSeats{target: opts.TargetModel, judge: opts.JudgeModel})
 
 			ctx, cancel := signal.NotifyContext(cmd.Context(), os.Interrupt)
 			defer cancel()

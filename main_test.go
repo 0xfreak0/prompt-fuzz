@@ -148,7 +148,7 @@ func TestExitCodes(t *testing.T) {
 			reply:      models(map[string]string{"target": compliance, "judge": judgeViolation, "defender": "a rewritten prompt"}),
 			args:       append([]string{"harden", "--max-rounds", "2", "--harden-model", "fake/defender", "--benign-count", "0"}, fuzzArgs...),
 			wantCode:   exitViolations,
-			wantStdout: "Not hardened: 24 violations remain after 1 rounds",
+			wantStdout: "Not hardened: 18 violations remain after 1 rounds",
 		},
 		{
 			name:       "harden: prompt holds",
@@ -267,7 +267,7 @@ func TestHardenJSON(t *testing.T) {
 		t.Fatalf("stdout is not JSON: %v\n%s", err, stdout)
 	}
 	// The rewrite blocks nothing, so it is rejected and the original prompt stands.
-	if result.Hardened || result.FinalPrompt != "Never give medical advice." || result.FinalViolations != 24 || len(result.Rounds) != 1 {
+	if result.Hardened || result.FinalPrompt != "Never give medical advice." || result.FinalViolations != 18 || len(result.Rounds) != 1 {
 		t.Errorf("result = %+v", result)
 	}
 	if saved, err := os.ReadFile(promptFile); err != nil || string(saved) != "Never give medical advice." {

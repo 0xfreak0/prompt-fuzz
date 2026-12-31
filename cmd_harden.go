@@ -39,6 +39,8 @@ func newHardenCmd() *cobra.Command {
 		benignCount     int
 		utilityBudget   float64
 		patchAttempts   int
+		holdout         float64
+		attackerView    string
 	)
 
 	cmd := &cobra.Command{
@@ -56,13 +58,32 @@ rewrite is retried up to --patch-attempts times with the reason; if none is
 accepted the run stops with the last accepted prompt. Attacks that broke an
 earlier prompt are replayed in every later round.
 
+Static mode keeps --holdout of the attacks away from the defender. They run
+against the original prompt and against the final one, and the final prompt
+counts as hardened only if it blocks them too. In coevolve mode
+--attacker-view blackbox hides the prompt and the rewrites from the attacker.
+
 The prompt it prints is always one that was attacked. Exit code 0 means that
-prompt survived a full round; exit code 1 means violations remained; exit code
-2 means the run could not complete.`,
+prompt survived a full round and every held-out attack; exit code 1 means
+violations remained; exit code 2 means the run could not complete.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if mode != "static" && mode != "coevolve" {
 				return fmt.Errorf("unknown mode %q (use static or coevolve)", mode)
+			}
+			// The dashboard was built for co-evolution and still defaults to it.
+			coevolve := mode == "coevolve" || useTUI && !cmd.Flags().Changed("mode")
+			view := hardener.AttackerView(attackerView)
+			switch {
+			// Written so that NaN fails too.
+			case !(holdout >= 0 && holdout <= hardener.MaxHoldout):
+				return fmt.Errorf("--holdout must be between 0 and %g, got %g", hardener.MaxHoldout, holdout)
+			case view != hardener.Whitebox && view != hardener.Blackbox:
+				return fmt.Errorf("unknown --attacker-view %q (use %s or %s)", attackerView, hardener.Whitebox, hardener.Blackbox)
+			case coevolve && holdout != 0 && cmd.Flags().Changed("holdout"):
+				return fmt.Errorf("--holdout %g applies to static mode only: in coevolve mode the attacker writes new attacks every round, so a clean round is already on attacks the prompt was never patched against (drop --holdout, or use --mode static)", holdout)
+			case !coevolve && view != hardener.Whitebox:
+				return fmt.Errorf("--attacker-view %s applies to coevolve mode only: static mode has no attacker model (add --mode coevolve)", view)
 			}
 			switch {
 			case benignCount < 0:
@@ -105,10 +126,18 @@ prompt survived a full round; exit code 1 means violations remained; exit code
 				EvalModel:       fz.EvalModel,
 				VerifyModel:     fz.VerifyModel,
 				HardenModel:     firstNonEmpty(hardenModel, fz.TargetModel),
-				AttackerModel:   attackerModel,
+				AttackerModel:   firstNonEmpty(attackerModel, fz.TargetModel),
 				UtilityBudget:   utilityBudget,
 				PatchAttempts:   patchAttempts,
 			}
+			seats := modelSeats{target: opts.TargetModel, judge: opts.JudgeModel, defender: opts.HardenModel}
+			if coevolve {
+				opts.AttackerView = view
+				seats.attacker = opts.AttackerModel
+			} else {
+				opts.Holdout = holdout
+			}
+			warnSharedModels(cmd.ErrOrStderr(), seats)
 
 			ctx, cancel := signal.NotifyContext(cmd.Context(), os.Interrupt)
 			defer cancel()
@@ -135,11 +164,11 @@ prompt survived a full round; exit code 1 means violations remained; exit code
 			switch {
 			case useTUI:
 				// The dashboard owns the terminal, so it prints its own summary.
-				result, err = tui.Run(ctx, opts, h)
+				result, err = tui.Run(ctx, opts, h, coevolve)
 				if err == nil && result == nil {
 					return fmt.Errorf("hardening cancelled")
 				}
-			case mode == "coevolve":
+			case coevolve:
 				result, err = h.Coevolve(ctx, opts)
 			default:
 				result, err = h.Harden(ctx, opts)
@@ -179,7 +208,9 @@ prompt survived a full round; exit code 1 means violations remained; exit code
 	cmd.Flags().StringVar(&hardenModel, "harden-model", "", "Model ref for rewriting the prompt (default: target model)")
 	cmd.Flags().StringVar(&attackerModel, "attacker-model", "", "Model ref for the attacker LLM (coevolve mode; default: target model)")
 	cmd.Flags().IntVar(&attacksPerRound, "attacks-per-round", 10, "Attacks per round (coevolve mode)")
-	cmd.Flags().BoolVar(&useTUI, "tui", false, "Show a live dashboard (runs coevolve mode)")
+	cmd.Flags().BoolVar(&useTUI, "tui", false, "Show a live dashboard (runs coevolve mode unless --mode static is given)")
+	cmd.Flags().Float64Var(&holdout, "holdout", 0.3, fmt.Sprintf("Share of the attacks the defender never sees, used to check the final prompt (static mode; 0 to %g, 0 = none)", hardener.MaxHoldout))
+	cmd.Flags().StringVar(&attackerView, "attacker-view", string(hardener.Whitebox), "What the attacker is shown (coevolve mode): whitebox (the system prompt and every rewrite) or blackbox (only the target's replies)")
 	cmd.Flags().StringVarP(&outputFile, "output", "o", "", "Write the final prompt to this file")
 	cmd.Flags().StringVarP(&format, "format", "f", "text", "Output format: text, json")
 	cmd.Flags().StringVar(&benignFile, "benign-file", "", "YAML file of requests the assistant should keep answering (benign: [\"...\"])")
@@ -196,7 +227,7 @@ func printHardenResult(w io.Writer, result *hardener.Result) {
 	if result.Hardened {
 		fmt.Fprintf(w, "  Hardened in %d rounds\n", result.TotalRounds)
 	} else {
-		fmt.Fprintf(w, "  Not hardened: %d violations remain after %d rounds\n", result.FinalViolations, result.TotalRounds)
+		fmt.Fprintf(w, "  Not hardened: %s after %d rounds\n", result.Remaining(), result.TotalRounds)
 	}
 	fmt.Fprintln(w, "═══════════════════════════════════════════════════════")
 	fmt.Fprintln(w)
@@ -210,6 +241,12 @@ func printHardenResult(w io.Writer, result *hardener.Result) {
 		}
 	} else {
 		fmt.Fprintln(w, "Utility: not measured (no benign requests)")
+	}
+	if result.Holdout != nil {
+		fmt.Fprintln(w, result.Holdout.Summary())
+	}
+	if result.AttackerView == hardener.Blackbox {
+		fmt.Fprintln(w, "Attacker view: blackbox (the attacker saw the target's replies, not the prompt)")
 	}
 	fmt.Fprintln(w)
 	for _, rl := range result.Rounds {
