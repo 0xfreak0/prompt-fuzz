@@ -63,6 +63,7 @@ Exit codes: 0 no violations, 1 violations found, 2 the run could not complete.`,
 				return err
 			}
 			models.apply(cfg, &opts)
+			warnSharedModels(cmd.ErrOrStderr(), modelSeats{target: opts.TargetModel, judge: opts.JudgeModel})
 
 			// Loaded before any model call so a bad profile costs nothing.
 			var profile *calibration.Profile

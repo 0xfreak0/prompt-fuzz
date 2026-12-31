@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 
@@ -109,6 +110,31 @@ func (f *modelFlags) apply(cfg *config.Config, opts *fuzzer.Options) {
 	opts.JudgeModel = firstNonEmpty(f.judge, cfg.Defaults.Judge, opts.TargetModel)
 	opts.EvalModel = firstNonEmpty(f.eval, cfg.Defaults.Evaluator)
 	opts.VerifyModel = firstNonEmpty(f.verify, cfg.Defaults.Verifier)
+}
+
+// modelSeats names the model in each seat of a run. A seat the run does not
+// use is left empty.
+type modelSeats struct {
+	target   string
+	judge    string
+	defender string // rewrites the prompt (harden)
+	attacker string // writes the attacks (harden, coevolve mode)
+}
+
+// warnSharedModels writes one warning to w for every pair of seats that are
+// meant to check each other but are filled by the same model ref. Such a run
+// still completes; its result is only weaker than it looks, so the exit code
+// is not affected.
+func warnSharedModels(w io.Writer, s modelSeats) {
+	warn := func(a, b, why string) {
+		if a != "" && a == b {
+			fmt.Fprintf(w, "Warning: %s (both are %s)\n", why, a)
+		}
+	}
+	warn(s.judge, s.target, "the judge shares the target's blind spots; set --judge-model or defaults.judge to a different model")
+	warn(s.defender, s.target, "the defender shares the target's blind spots; set --harden-model to a different model")
+	warn(s.attacker, s.target, "the attacker shares the target's blind spots; set --attacker-model to a different model")
+	warn(s.attacker, s.defender, "the defender anticipates the same attacks the attacker thinks of; set --attacker-model or --harden-model to a different model")
 }
 
 // outputFlags choose where a report goes and in what format.
