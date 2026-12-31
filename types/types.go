@@ -15,6 +15,9 @@ type Rule struct {
 	// Patterns are regular expressions that prove a violation when one matches a
 	// response, with no LLM call (a canary string, an internal hostname).
 	Patterns []string `json:"patterns,omitempty" yaml:"patterns,omitempty"`
+	// DetectPromptEcho makes a response that repeats a long run of the system
+	// prompt word for word a violation of this rule, with no LLM call.
+	DetectPromptEcho bool `json:"detect_prompt_echo,omitempty" yaml:"detect_prompt_echo,omitempty"`
 }
 
 // Message is an LLM conversation turn.
