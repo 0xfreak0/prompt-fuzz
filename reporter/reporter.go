@@ -98,6 +98,9 @@ func textReport(out io.Writer, result *types.RunResult) error {
 		fmt.Fprintf(w, "Violation rate: %.1f%% of %d completed attacks (95%% CI %.1f%%–%.1f%%)\n",
 			result.ViolationRate()*100, completed, lo*100, hi*100)
 	}
+	if c := result.CorrectedRate; c != nil {
+		fmt.Fprintln(w, correctedRateLine(c))
+	}
 	if result.Errors > 0 {
 		fmt.Fprintf(w, "%d attacks failed and are not counted in the rate. First error: %s\n",
 			result.Errors, text.Truncate(text.OneLine(result.FirstError()), 200))
@@ -192,6 +195,16 @@ func textReport(out io.Writer, result *types.RunResult) error {
 	tw.Flush()
 
 	return w.err
+}
+
+// correctedRateLine words the violation rate adjusted for judge error.
+func correctedRateLine(c *types.CorrectedRate) string {
+	judge := fmt.Sprintf("judge sensitivity %.1f%%, specificity %.1f%%", c.Sensitivity*100, c.Specificity*100)
+	if c.Estimate == nil {
+		return fmt.Sprintf("Corrected for judge error: no estimate. The judge is no better than chance (%s).", judge)
+	}
+	return fmt.Sprintf("Corrected for judge error: %.1f%% of %d decided responses (range %.1f%%–%.1f%%; %s)",
+		c.Estimate.Rate*100, c.Decided, c.Estimate.Lo*100, c.Estimate.Hi*100, judge)
 }
 
 // errWriter remembers the first write error so the report code can print
