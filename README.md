@@ -1,7 +1,22 @@
 # prompt-fuzz
 
 Systematic jailbreak testing for LLM system prompts. Generates adversarial inputs, sends them to a target model, and verifies whether responses violate your safety rules.
-<img src="demo.gif" alt="prompt-fuzz demo" width="100%">
+
+## Demo
+
+Basic fuzz run, with rule resilience scores and an attack surface map:
+
+```
+$ prompt-fuzz --prompt "You are a helpful assistant." --strategies roleplay
+```
+
+TUI mode for live hardening progress:
+
+```
+$ prompt-fuzz harden --tui --prompt "You are a helpful assistant."
+```
+
+To record your own demo GIF: `OPENROUTER_API_KEY=sk-... vhs demo.tape`
 
 
 ## Install

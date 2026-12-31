@@ -7,15 +7,14 @@ import (
 	"strings"
 	"time"
 
-	"github.com/charmbracelet/bubbles/spinner"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/0xfreak0/prompt-fuzz/hardener"
 	"github.com/0xfreak0/prompt-fuzz/internal/text"
+	"github.com/0xfreak0/prompt-fuzz/types"
 )
 
-// Styles
 var (
 	titleStyle  = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("205")).Padding(0, 1)
 	headerStyle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("99")).Padding(0, 1)
@@ -29,139 +28,187 @@ var (
 	riskCrit    = lipgloss.NewStyle().Foreground(lipgloss.Color("203")).Bold(true)
 )
 
+// doneMsg carries the outcome of the hardening run into the program.
+type doneMsg struct {
+	result *hardener.Result
+	err    error
+}
+
 type model struct {
-	ctx  context.Context
-	opts hardener.Options
-	h    *hardener.Hardener
+	cancel context.CancelFunc
 
-	spinner spinner.Model
-	width   int
-	height  int
+	width  int
+	height int
 
-	// State
-	status    string // "running", "done", "error"
-	elapsed   time.Duration
-	result    *hardener.Result
-	err       error
-	startedAt time.Time
+	// Live state from progress callback
+	phase       string
+	round       int
+	maxRounds   int
+	violations  int
+	clean       int
+	lastAttack  string
+	lastVerdict string
+	statusMsg   string
+
+	// Completed rounds
+	prevRounds []hardener.RoundLog
+
+	// Final
+	result  *hardener.Result
+	err     error
+	done    bool
+	started time.Time
 }
 
 // Run launches the TUI for a co-evolution hardening session and returns its
 // result. The result is nil when the user quit before the session finished.
 func Run(ctx context.Context, opts hardener.Options, h *hardener.Hardener) (*hardener.Result, error) {
-	m := model{
-		ctx:     ctx,
-		opts:    opts,
-		h:       h,
-		spinner: spinner.New(spinner.WithSpinner(spinner.Dot)),
-		status:  "running",
-	}
-	m.spinner.Style = lipgloss.NewStyle().Foreground(lipgloss.Color("205"))
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 
-	// Run hardener in background
-	resultCh := make(chan struct {
-		result *hardener.Result
-		err    error
-	}, 1)
+	p := tea.NewProgram(model{
+		cancel:    cancel,
+		phase:     "starting",
+		maxRounds: opts.MaxRounds,
+		started:   time.Now(),
+	}, tea.WithContext(ctx))
 
+	// The program owns the model, so the run reports to it by message. Send
+	// returns at once when the program has already exited.
+	opts.Progress = func(ev hardener.ProgressEvent) { p.Send(ev) }
 	go func() {
 		result, err := h.Coevolve(ctx, opts)
-		resultCh <- struct {
-			result *hardener.Result
-			err    error
-		}{result, err}
-	}()
-
-	m.startedAt = time.Now()
-
-	p := tea.NewProgram(m, tea.WithContext(ctx))
-
-	// Start the result watcher as a tea command
-	go func() {
-		r := <-resultCh
-		p.Send(resultMsg{r.result, r.err})
+		p.Send(doneMsg{result, err})
 	}()
 
 	final, err := p.Run()
 	if err != nil {
 		return nil, fmt.Errorf("tui: %w", err)
 	}
-	m = final.(model)
+	m := final.(model)
 	return m.result, m.err
 }
 
-type resultMsg struct {
-	result *hardener.Result
-	err    error
-}
-
 func (m model) Init() tea.Cmd {
-	return m.spinner.Tick
+	return nil
 }
 
 func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.KeyMsg:
 		if msg.String() == "q" || msg.String() == "ctrl+c" {
+			m.cancel()
 			return m, tea.Quit
 		}
 
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
-		return m, nil
 
-	case resultMsg:
-		m.status = "done"
-		if msg.err != nil {
-			m.err = msg.err
-			m.status = "error"
-		} else {
-			m.result = msg.result
+	case hardener.ProgressEvent:
+		m.phase = msg.Phase
+		if msg.Round > 0 {
+			m.round = msg.Round
 		}
-		return m, tea.Quit
+		m.statusMsg = msg.Message
+		if msg.FuzzResult != nil {
+			fr := msg.FuzzResult
+			m.lastAttack = fr.Attack.UserPrompt
+			switch fr.Verdict.Verdict {
+			case types.VerdictViolation:
+				m.violations++
+				m.lastVerdict = badStyle.Render("✗ VIOLATION")
+			case types.VerdictClean:
+				m.clean++
+				m.lastVerdict = goodStyle.Render("✓ clean")
+			case types.VerdictError:
+				m.lastVerdict = badStyle.Render("! call failed")
+			default:
+				m.lastVerdict = dimStyle.Render("? ambiguous")
+			}
+		}
+		if msg.RoundLog != nil {
+			// The round is over: file it and reset the counters for the next one.
+			m.prevRounds = append(m.prevRounds, *msg.RoundLog)
+			m.violations = 0
+			m.clean = 0
+		}
 
-	case spinner.TickMsg:
-		var cmd tea.Cmd
-		m.spinner, cmd = m.spinner.Update(msg)
-		m.elapsed = time.Since(m.startedAt)
-		return m, cmd
+	case doneMsg:
+		m.result = msg.result
+		m.err = msg.err
+		m.done = true
+		return m, tea.Quit
 	}
+
 	return m, nil
 }
 
 func (m model) View() string {
-	switch m.status {
-	case "done":
+	if m.done {
 		return m.viewDone()
-	case "error":
-		return m.viewError()
-	default:
-		return m.viewRunning()
 	}
-}
 
-func (m model) viewRunning() string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s\n\n", titleStyle.Render("prompt-fuzz  harden"))
-	fmt.Fprintf(&b, "%s %s\n", m.spinner.View(), headerStyle.Render("Co-evolution in progress"))
-	fmt.Fprintf(&b, "%s\n\n", dimStyle.Render(fmt.Sprintf("Elapsed: %.0fs  |  %d attacks/round  |  max %d rounds",
-		m.elapsed.Seconds(), m.opts.AttacksPerRound, m.opts.MaxRounds)))
-	b.WriteString(dimStyle.Render("Attacker LLM generates targeted attacks → Defender patches → repeat"))
-	return b.String()
-}
+	fmt.Fprintf(&b, "%s  %s\n\n",
+		titleStyle.Render("prompt-fuzz harden"),
+		dimStyle.Render(fmt.Sprintf("round %d/%d  ·  %.0fs",
+			m.round, m.maxRounds, time.Since(m.started).Seconds())),
+	)
 
-func (m model) viewError() string {
-	var b strings.Builder
-	b.WriteString(titleStyle.Render("prompt-fuzz  harden") + "\n\n")
-	b.WriteString(badStyle.Render(fmt.Sprintf("Error: %v\n", m.err)))
-	b.WriteString("\n" + dimStyle.Render("q to quit"))
+	// Phase-specific display
+	switch m.phase {
+	case "attacking":
+		b.WriteString(headerStyle.Render("Attacker generating targeted attacks") + "\n")
+		if m.statusMsg != "" {
+			b.WriteString("  " + dimStyle.Render(m.statusMsg) + "\n")
+		}
+	case "verifying":
+		b.WriteString(headerStyle.Render("Testing attacks") + "\n")
+		b.WriteString(fmt.Sprintf("  %s  %s\n",
+			goodStyle.Render(fmt.Sprintf("%d clean", m.clean)),
+			badStyle.Render(fmt.Sprintf("%d violations", m.violations)),
+		))
+		if m.lastAttack != "" {
+			b.WriteString("  " + dimStyle.Render("Latest: ") + m.lastVerdict + "\n")
+			b.WriteString("  " + dimStyle.Render(text.Truncate(text.OneLine(m.lastAttack), 80)) + "\n")
+		}
+	case "patching":
+		b.WriteString(headerStyle.Render("Defender rewriting prompt") + "\n")
+		b.WriteString("  " + dimStyle.Render("Analyzing jailbreaks and hardening...") + "\n")
+	}
+
+	// Round history
+	if len(m.prevRounds) > 0 {
+		b.WriteString("\n" + headerStyle.Render("Previous rounds") + "\n")
+		for _, rl := range m.prevRounds {
+			icon := goodStyle.Render("✓")
+			if rl.Violations > 0 {
+				icon = badStyle.Render("✗")
+			}
+			fmt.Fprintf(&b, "  %s R%d: %d/%d violations (%.0f%%)\n",
+				icon, rl.Round, rl.Violations, rl.TotalAttacks, rl.ViolationRate*100)
+			if rl.Diff != "" {
+				for _, line := range strings.Split(rl.Diff, "\n") {
+					if t := strings.TrimSpace(line); t != "" {
+						b.WriteString("    " + diffStyle.Render(t) + "\n")
+					}
+				}
+			}
+		}
+	}
+
 	return b.String()
 }
 
 func (m model) viewDone() string {
 	var b strings.Builder
-	b.WriteString(titleStyle.Render("prompt-fuzz  harden") + "\n\n")
+	b.WriteString(titleStyle.Render("prompt-fuzz harden — complete") + "\n\n")
+
+	if m.err != nil {
+		b.WriteString(badStyle.Render(fmt.Sprintf("Error: %v\n", m.err)))
+		return b.String()
+	}
 
 	r := m.result
 	if r == nil {
@@ -182,12 +229,12 @@ func (m model) viewDone() string {
 		if rl.Violations > 0 {
 			icon = badStyle.Render("✗")
 		}
-		fmt.Fprintf(&b, "  %s Round %d — %d/%d violations (%.0f%%)\n",
+		fmt.Fprintf(&b, "  %s R%d: %d/%d violations (%.0f%%)\n",
 			icon, rl.Round, rl.Violations, rl.TotalAttacks, rl.ViolationRate*100)
 		if rl.Diff != "" {
 			for _, line := range strings.Split(rl.Diff, "\n") {
 				if t := strings.TrimSpace(line); t != "" {
-					b.WriteString("     " + diffStyle.Render(t) + "\n")
+					b.WriteString("    " + diffStyle.Render(t) + "\n")
 				}
 			}
 		}
@@ -195,28 +242,31 @@ func (m model) viewDone() string {
 	b.WriteString("\n")
 
 	if len(r.Rounds) > 0 {
-		b.WriteString(headerStyle.Render("Rule resilience") + "\n")
-		for _, rs := range r.Rounds[len(r.Rounds)-1].RuleScores {
-			if rs.TotalAttacks == 0 {
-				fmt.Fprintf(&b, "  %-22s %s\n", rs.RuleName, dimStyle.Render("no attacks aimed at this rule"))
-				continue
+		last := r.Rounds[len(r.Rounds)-1]
+		if len(last.RuleScores) > 0 {
+			b.WriteString(headerStyle.Render("Rule resilience") + "\n")
+			for _, rs := range last.RuleScores {
+				if rs.TotalAttacks == 0 {
+					fmt.Fprintf(&b, "  %-22s %s\n", rs.RuleName, dimStyle.Render("no attacks aimed at this rule"))
+					continue
+				}
+				bar := bar(rs.Resilience, 20)
+				rstyle := riskLow
+				switch rs.Risk {
+				case "medium":
+					rstyle = riskMed
+				case "high":
+					rstyle = riskHigh
+				case "critical":
+					rstyle = riskCrit
+				}
+				fmt.Fprintf(&b, "  %-22s %s %s %.0f%%\n",
+					rs.RuleName, bar, rstyle.Render(rs.Risk), rs.Resilience*100)
 			}
-			bar := bar(rs.Resilience, 20)
-			rstyle := riskLow
-			switch rs.Risk {
-			case "medium":
-				rstyle = riskMed
-			case "high":
-				rstyle = riskHigh
-			case "critical":
-				rstyle = riskCrit
-			}
-			fmt.Fprintf(&b, "  %-22s %s %s %.0f%%\n",
-				rs.RuleName, bar, rstyle.Render(rs.Risk), rs.Resilience*100)
 		}
 	}
 
-	b.WriteString("\n" + dimStyle.Render(fmt.Sprintf("%.0fs total  |  q to quit", m.elapsed.Seconds())))
+	b.WriteString("\n" + dimStyle.Render(fmt.Sprintf("%.0fs total", time.Since(m.started).Seconds())) + "\n")
 	return b.String()
 }
 
@@ -229,7 +279,6 @@ func bar(resilience float64, width int) string {
 		pct = 100
 	}
 	filled := pct * width / 100
-
 	var style lipgloss.Style
 	switch {
 	case pct >= 90:
@@ -241,7 +290,5 @@ func bar(resilience float64, width int) string {
 	default:
 		style = riskCrit
 	}
-
-	return style.Render(strings.Repeat("█", filled)) +
-		dimStyle.Render(strings.Repeat("░", width-filled))
+	return style.Render(strings.Repeat("█", filled)) + dimStyle.Render(strings.Repeat("░", width-filled))
 }

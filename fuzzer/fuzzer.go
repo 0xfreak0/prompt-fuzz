@@ -27,6 +27,9 @@ type Options struct {
 	JudgeModel   string              // model ref for LLM judge
 	EvalModel    string              // model ref for evaluator (empty = skip)
 	VerifyModel  string              // model ref for verifier (empty = skip)
+	// OnResult, when set, is called as each attack finishes. Attacks run
+	// concurrently, so it must be safe to call from several goroutines.
+	OnResult func(types.FuzzResult)
 }
 
 func (o *Options) validate() error {
@@ -122,6 +125,9 @@ func (f *Fuzzer) RunWithAttacks(ctx context.Context, opts Options, attacks []typ
 			for i := range next {
 				results[i] = f.runSingleAttack(ctx, attacks[i], opts, v)
 				logResult(results[i])
+				if opts.OnResult != nil {
+					opts.OnResult(results[i])
+				}
 			}
 		}()
 	}

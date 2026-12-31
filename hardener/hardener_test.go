@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -193,6 +194,46 @@ func TestCoevolveShowsTheAttackerItsEarlierAttemptsAndThePatch(t *testing.T) {
 		if !strings.Contains(second, want) {
 			t.Errorf("round 2 brief is missing %q", want)
 		}
+	}
+}
+
+func TestProgressReportsEveryAttackAndEveryRound(t *testing.T) {
+	w := &world{
+		targetComplies: func(prompt string) bool { return prompt == "prompt v1" },
+		attacker:       func(round int) (string, error) { return fmt.Sprintf(attackerReply, round, round), nil },
+	}
+	var (
+		mu      sync.Mutex
+		phases  []string
+		attacks = map[int]int{}
+		rounds  []RoundLog
+	)
+	opts := options(4)
+	opts.Progress = func(ev ProgressEvent) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case ev.FuzzResult != nil:
+			attacks[ev.Round]++
+		case ev.RoundLog != nil:
+			rounds = append(rounds, *ev.RoundLog)
+		default:
+			phases = append(phases, fmt.Sprintf("%s %d", ev.Phase, ev.Round))
+		}
+	}
+
+	result, err := New(w.backend(), strategy.NewRegistry()).Coevolve(context.Background(), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := strings.Join(phases, ", "), "attacking 1, patching 1, attacking 2"; got != want {
+		t.Errorf("phases = %q, want %q", got, want)
+	}
+	if attacks[1] != 2 || attacks[2] != 2 || len(attacks) != 2 {
+		t.Errorf("attack results per round = %v, want 2 in each of rounds 1 and 2", attacks)
+	}
+	if len(rounds) != len(result.Rounds) || rounds[0].Diff != "- CHANGE-SUMMARY" || rounds[1].Violations != 0 {
+		t.Errorf("round logs reported = %+v, result has %+v", rounds, result.Rounds)
 	}
 }
 
