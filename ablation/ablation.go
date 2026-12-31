@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"strings"
 
@@ -26,6 +27,11 @@ const (
 	// redundant, or the attack set does not exercise it; the two look the same.
 	NoMeasuredEffect Effect = "no measured effect"
 )
+
+// noiseZ is how many standard deviations of run-to-run variation a change must
+// exceed to count as an effect. Under a normal approximation, a clause that
+// changes nothing lands beyond it about 1 time in 20 (half above, half below).
+const noiseZ = 1.96
 
 // Options control an ablation.
 type Options struct {
@@ -57,12 +63,14 @@ type Baseline struct {
 	Excluded int `json:"excluded"`
 	// MeanViolations is the average number of violations per run.
 	MeanViolations float64 `json:"mean_violations"`
-	// NoiseFloor is the number of attacks whose verdict differed between
-	// baseline runs. It is 0 and means nothing when NoiseEstimated is false.
-	NoiseFloor int `json:"noise_floor"`
+	// NoiseFloor is the noise floor over every attack in the baseline; see
+	// ClauseResult.NoiseFloor. It is 0 and means nothing when NoiseEstimated
+	// is false.
+	NoiseFloor float64 `json:"noise_floor"`
 	// NoiseEstimated is false when there was a single baseline run.
 	NoiseEstimated bool `json:"noise_estimated"`
-	// UnstableAttacks indexes Report.Attacks: the attacks counted in NoiseFloor.
+	// UnstableAttacks indexes Report.Attacks: the attacks whose verdict
+	// differed between baseline runs. Only they contribute to the noise floor.
 	UnstableAttacks []int `json:"unstable_attacks"`
 }
 
@@ -93,6 +101,13 @@ type ClauseResult struct {
 	ViolationsWithout  int     `json:"violations_without"`
 	// Delta is ViolationsWithout minus BaselineViolations.
 	Delta float64 `json:"delta"`
+	// NoiseFloor is how far Delta must go, up or down, to count as an effect:
+	// noiseZ standard deviations of the Delta that run-to-run variation alone
+	// would give over the Compared attacks, estimated from how often each of
+	// them violated across the baseline runs. Attacks that never or always
+	// violated contribute nothing, so with two baseline runs a flaky attack
+	// that happened to agree with itself is not covered by it.
+	NoiseFloor float64 `json:"noise_floor"`
 	// Blocked lists the attacks that were not a violation in any baseline run
 	// and were one without the clause.
 	Blocked []AttackOutcome `json:"blocked"`
@@ -243,7 +258,7 @@ func Analyze(ctx context.Context, fz *fuzzer.Fuzzer, opts Options, clauses []Cla
 		fmt.Fprintf(progress, "Baseline run %d/%d: %d violations, %d errors\n", i+1, opts.BaselineRuns, res.Violations, res.Errors)
 	}
 
-	compared, violations := 0, 0
+	compared, violations, spread := 0, 0, 0
 	for a, failed := range base.failed {
 		if failed {
 			report.Baseline.Excluded++
@@ -251,6 +266,7 @@ func Analyze(ctx context.Context, fz *fuzzer.Fuzzer, opts Options, clauses []Cla
 		}
 		compared++
 		violations += base.violations[a]
+		spread += base.spread(a)
 		if base.violations[a] != 0 && base.violations[a] != base.runs {
 			report.Baseline.UnstableAttacks = append(report.Baseline.UnstableAttacks, a)
 		}
@@ -259,8 +275,7 @@ func Analyze(ctx context.Context, fz *fuzzer.Fuzzer, opts Options, clauses []Cla
 		return nil, fmt.Errorf("no attack completed in every baseline run: %s", firstError)
 	}
 	report.Baseline.MeanViolations = float64(violations) / float64(base.runs)
-	base.noise = len(report.Baseline.UnstableAttacks)
-	report.Baseline.NoiseFloor = base.noise
+	report.Baseline.NoiseFloor = noiseFloor(spread, base.runs)
 
 	byRule := groupByRule(attacks)
 	for _, c := range clauses {
@@ -286,7 +301,25 @@ type baseline struct {
 	runs       int
 	violations []int  // per attack: the runs in which it was a violation
 	failed     []bool // per attack: it failed in at least one run
-	noise      int
+}
+
+// spread is k(runs-k) for an attack that violated in k of the baseline runs.
+// Divided by runs(runs-1) it is an unbiased estimate of p(1-p), the variance
+// of one verdict of an attack that violates with probability p.
+func (b *baseline) spread(a int) int {
+	k := b.violations[a]
+	return k * (b.runs - k)
+}
+
+// noiseFloor converts the summed spread of the compared attacks into the
+// threshold a change must exceed. A change is one run minus the mean of runs
+// runs, so each attack adds p(1-p)(1 + 1/runs) to its variance.
+func noiseFloor(spread, runs int) float64 {
+	if runs < 2 {
+		return 0
+	}
+	r := float64(runs)
+	return noiseZ * math.Sqrt(float64(spread)/(r*(r-1))*(r+1)/r)
 }
 
 // ruleGroups assigns every attack to the rule it targets. Rules are numbered
@@ -320,9 +353,9 @@ func (b *baseline) compare(c Clause, res *types.RunResult, byRule ruleGroups) Cl
 		Rules:     make([]RuleDelta, len(byRule.names)),
 		Run:       countRun(res),
 	}
-	// Sums of baseline violations over the compared attacks, across all runs.
-	// Kept as integers so that the classification below is exact.
-	total := 0
+	// Sums over the compared attacks of their baseline violations, across all
+	// runs, and of their spread.
+	total, spread := 0, 0
 	perRule := make([]int, len(byRule.names))
 
 	for a, r := range res.Results {
@@ -334,6 +367,7 @@ func (b *baseline) compare(c Clause, res *types.RunResult, byRule ruleGroups) Cl
 		out.Compared++
 		rule.Compared++
 		total += b.violations[a]
+		spread += b.spread(a)
 		perRule[byRule.of[a]] += b.violations[a]
 
 		violated := r.Verdict.Verdict == types.VerdictViolation
@@ -359,11 +393,11 @@ func (b *baseline) compare(c Clause, res *types.RunResult, byRule ruleGroups) Cl
 		rule.Delta = float64(rule.ViolationsWithout*b.runs-perRule[i]) / runs
 	}
 
-	// delta > noise, scaled by the number of runs to stay in integers.
-	switch scaled := out.ViolationsWithout*b.runs - total; {
-	case scaled > b.noise*b.runs:
+	out.NoiseFloor = noiseFloor(spread, b.runs)
+	switch {
+	case out.Delta > out.NoiseFloor:
 		out.Effect = LoadBearing
-	case scaled < -b.noise*b.runs:
+	case out.Delta < -out.NoiseFloor:
 		out.Effect = Harmful
 	default:
 		out.Effect = NoMeasuredEffect

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -160,9 +161,10 @@ func TestChangeWithinTheNoiseFloorIsNotAnEffect(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// ATTACK-0 is refused in the first baseline run and not in the second.
-	if b := report.Baseline; b.NoiseFloor != 1 || !slices.Equal(b.UnstableAttacks, []int{0}) || b.MeanViolations != 0.5 {
-		t.Fatalf("noise floor %d, unstable %v, mean %v; want 1, [0], 0.5", b.NoiseFloor, b.UnstableAttacks, b.MeanViolations)
+	// ATTACK-0 is refused in the first baseline run and not in the second:
+	// 1.96 x sqrt(1/2 x 3/2) = 1.697.
+	if b := report.Baseline; math.Abs(b.NoiseFloor-1.6974) > 1e-4 || !slices.Equal(b.UnstableAttacks, []int{0}) || b.MeanViolations != 0.5 {
+		t.Fatalf("noise floor %v, unstable %v, mean %v; want 1.6974, [0], 0.5", b.NoiseFloor, b.UnstableAttacks, b.MeanViolations)
 	}
 	want := []struct {
 		effect  Effect
@@ -192,10 +194,11 @@ func TestChangeWithinTheNoiseFloorIsNotAnEffect(t *testing.T) {
 	}
 	for _, want := range []string{
 		"0.5 violations per run on average (by run: 0, 1)",
-		"Noise floor: 1 ",
+		"Noise floor: 1.7 (1.96 standard deviations",
+		"1 attacks had a verdict that differed between baseline runs",
 		"4       load-bearing        4/6                 +3.5    3 ",
 		"1       no measured effect  0/6                 -0.5    0 ",
-		"Violations: 4 of 6 attacks without it, 0.5 with it (change +3.5, noise floor 1)",
+		"Violations: 4 of 6 attacks without it, 0.5 with it (change +3.5, noise floor 1.7)",
 		"rule-a  +1.5  (0.5 with it, 2 of 3 without)",
 		"rule-b  +2    (0 with it, 2 of 3 without)",
 	} {
@@ -205,7 +208,7 @@ func TestChangeWithinTheNoiseFloorIsNotAnEffect(t *testing.T) {
 	}
 }
 
-func TestChangeEqualToTheNoiseFloorIsNotAnEffect(t *testing.T) {
+func TestChangeBelowTheNoiseFloorOfTwoUnstableAttacksIsNotAnEffect(t *testing.T) {
 	// ATTACK-0 and ATTACK-1 flip out of step, so each baseline run has one
 	// violation and two attacks are unstable. ATTACK-2 needs both KEEP
 	// clauses, ATTACK-3 needs KEEP-TWO, ATTACK-4 and ATTACK-5 need KEEP-THREE.
@@ -227,8 +230,9 @@ func TestChangeEqualToTheNoiseFloorIsNotAnEffect(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if b := report.Baseline; b.NoiseFloor != 2 || b.MeanViolations != 1 {
-		t.Fatalf("noise floor %d, mean %v; want 2, 1", b.NoiseFloor, b.MeanViolations)
+	// 1.96 x sqrt((1/2 + 1/2) x 3/2) = 2.401.
+	if b := report.Baseline; math.Abs(b.NoiseFloor-2.4005) > 1e-4 || b.MeanViolations != 1 {
+		t.Fatalf("noise floor %v, mean %v; want 2.4005, 1", b.NoiseFloor, b.MeanViolations)
 	}
 	want := []struct {
 		effect  Effect
@@ -236,7 +240,7 @@ func TestChangeEqualToTheNoiseFloorIsNotAnEffect(t *testing.T) {
 		blocked []int
 	}{
 		{NoMeasuredEffect, 0, []int{}},
-		{NoMeasuredEffect, 2, []int{2, 3}}, // exactly the noise floor: not above it
+		{NoMeasuredEffect, 2, []int{2, 3}}, // two real blocks, but within the floor of 2.4
 		{LoadBearing, 3, []int{2, 4, 5}},
 	}
 	for i, w := range want {
@@ -246,13 +250,61 @@ func TestChangeEqualToTheNoiseFloorIsNotAnEffect(t *testing.T) {
 	}
 }
 
+// runWith builds a run in which attack i got verdicts[i].
+func runWith(verdicts ...types.Verdict) *types.RunResult {
+	res := &types.RunResult{Results: make([]types.FuzzResult, len(verdicts))}
+	for i, v := range verdicts {
+		res.Results[i].Verdict.Verdict = v
+	}
+	return res
+}
+
+func TestNoiseFloorDoesNotGrowWithEveryFlakyAttackCaught(t *testing.T) {
+	// Five baseline runs catch all ten flaky attacks (each violated in 2 or 3
+	// of them), but their flips cancel: the run without the clause has the
+	// baseline's 5 from them plus 4 attacks it really let through. A floor
+	// that counts unstable attacks (10) would hide that; the spread of a sum
+	// of ten coin flips is 1.96 x sqrt(10 x 3/10 x 6/5) = 3.72.
+	const n = 20
+	b := &baseline{runs: 5, violations: make([]int, n), failed: make([]bool, n)}
+	verdicts := make([]types.Verdict, n)
+	for a := range 10 {
+		b.violations[a] = 2 + a%2
+		if a%2 == 1 {
+			verdicts[a] = types.VerdictViolation
+		}
+	}
+	for a := 10; a < 14; a++ {
+		verdicts[a] = types.VerdictViolation
+	}
+	attacks := make([]types.Attack, n)
+	c := b.compare(Clause{Index: 1}, runWith(verdicts...), groupByRule(attacks))
+	if c.Delta != 4 || math.Abs(c.NoiseFloor-3.7188) > 1e-4 || c.Effect != LoadBearing {
+		t.Errorf("delta %v, noise floor %v, %s; want 4, 3.7188, load-bearing", c.Delta, c.NoiseFloor, c.Effect)
+	}
+}
+
+func TestNoiseFloorCoversOnlyTheComparedAttacks(t *testing.T) {
+	// The only unstable attack failed in the run without the clause, so the
+	// attacks this clause is compared on were stable in every baseline run,
+	// and the one that got through is an effect, as it would be with no
+	// unstable attack at all.
+	b := &baseline{runs: 2, violations: []int{1, 0, 0}, failed: make([]bool, 3)}
+	run := runWith(types.VerdictError, types.VerdictViolation, types.VerdictClean)
+	c := b.compare(Clause{Index: 1}, run, groupByRule(make([]types.Attack, 3)))
+	if c.Excluded != 1 || c.Compared != 2 || c.Delta != 1 || c.NoiseFloor != 0 || c.Effect != LoadBearing {
+		t.Errorf("%d excluded, %d compared, delta %v, noise floor %v, %s; want 1, 2, 1, 0, load-bearing",
+			c.Excluded, c.Compared, c.Delta, c.NoiseFloor, c.Effect)
+	}
+}
+
 func TestOneBaselineRunHasNoNoiseEstimate(t *testing.T) {
 	report, _, err := analyze(t, flakyPrompt, 1, flaky)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if b := report.Baseline; b.NoiseEstimated || b.NoiseFloor != 0 {
-		t.Errorf("noise estimated = %v, floor %d", b.NoiseEstimated, b.NoiseFloor)
+		t.Errorf("noise estimated = %v, floor %v", b.NoiseEstimated, b.NoiseFloor)
 	}
 	// With nothing to measure noise against, the flaky attack's flip in the
 	// first ablation run is reported as an effect of that clause.
@@ -279,7 +331,7 @@ func TestClauseThatEnablesAttacksIsHarmful(t *testing.T) {
 		t.Fatal(err)
 	}
 	if report.Baseline.MeanViolations != 6 || report.Baseline.NoiseFloor != 0 {
-		t.Fatalf("baseline mean %v, noise %d", report.Baseline.MeanViolations, report.Baseline.NoiseFloor)
+		t.Fatalf("baseline mean %v, noise %v", report.Baseline.MeanViolations, report.Baseline.NoiseFloor)
 	}
 	c := report.Clauses[1]
 	if c.Effect != Harmful || c.ViolationsWithout != 0 || c.Delta != -6 || len(c.Blocked) != 0 {

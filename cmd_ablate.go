@@ -41,9 +41,10 @@ func newAblateCmd() *cobra.Command {
 attack set against the full prompt and against the prompt with each clause
 removed in turn.
 
-The full prompt is attacked --baseline-runs times. The number of attacks whose
-verdict differs between those runs is the noise floor. A clause is
-"load-bearing" when removing it adds more violations than the noise floor,
+The full prompt is attacked --baseline-runs times. From how often each attack
+violated across those runs comes the noise floor: 1.96 standard deviations of
+the change in violations that run-to-run variation alone would give. A clause
+is "load-bearing" when removing it adds more violations than the noise floor,
 "harmful" when removing it removes more than that, and has "no measured effect"
 otherwise: it is redundant, or the attack set does not exercise it.
 

@@ -173,7 +173,7 @@ The prompt needs at least two clauses. If it has more than `--max-clauses` (defa
 ### What is measured
 
 1. The attack set is fixed once: generated from `--rules`, `--rules-file` and `--strategies` as for a fuzz run, or taken from a JSON report with `--input`. With `--input`, the rules shown to the judge are the ones recorded in the report unless you pass `--rules` or `--rules-file`, and `--strategies` is rejected. `--max-attacks N` keeps N attacks, evenly spaced through the set (attack `i*total/N`, rounded down, for `i` from 0 to N−1), so the same set and N always give the same sample.
-2. The full prompt is attacked `--baseline-runs` times (default 2). Model output varies from call to call, so the **noise floor** is the number of attacks whose verdict differed between baseline runs.
+2. The full prompt is attacked `--baseline-runs` times (default 2). Model output varies from call to call, so a clause's change has to clear a **noise floor**: 1.96 standard deviations of the change that run-to-run variation alone would give. It is estimated from how often each attack violated across the baseline runs (an attack that violated in k of R runs adds k(R−k)/(R(R−1)) × (R+1)/R to the variance), so only attacks whose verdict differed between baseline runs add to it. Each clause has its own floor, over the attacks it is compared on; the baseline line of the report gives it over every attack.
 3. The prompt minus each clause is attacked once.
 
 Verdicts are compared as violation or not; `clean` and `ambiguous` both count as not a violation. For every clause the report gives:
@@ -191,7 +191,7 @@ The JSON report also lists, per clause, the attacks that were a violation in eve
 
 | Effect | Rule |
 |---|---|
-| `load-bearing` | Change > noise floor: removing the clause added more violations than baseline runs differ by. |
+| `load-bearing` | Change > noise floor: removing the clause added more violations than run-to-run variation would usually explain. |
 | `harmful` | Change < −(noise floor): removing the clause removed more violations than that. |
 | `no measured effect` | Anything else. |
 
@@ -199,7 +199,14 @@ The JSON report also lists, per clause, the attacks that were a violation in eve
 
 With `--baseline-runs 1` there is nothing to estimate noise from. The noise floor is taken as 0, every nonzero change is reported as measured, and a warning says so on stderr and in the text report (`noise_estimated` is `false` in the JSON report).
 
-The noise floor is a count from a few runs, not a significance test. For a clause that matters to you, raise `--baseline-runs` or the number of attacks.
+The noise floor is an estimate from a few runs, not a significance test, and these labels are weaker evidence than they look:
+
+- It sees only the flakiness the baseline runs happened to show. With two runs, an attack that violates half the time agrees with itself in half of all baselines and then adds nothing to the floor, so a single flip of it in a clause's run labels that clause `load-bearing` or `harmful`. With one such attack among fifty stable ones, that mislabels about 1 clause in 4 at `--baseline-runs 2`, 1 in 8 at 3 and 1 in 30 at 5 (simulated).
+- Even with the floor right, a clause that changes nothing crosses it about 1 time in 20. With 20 clauses, expect about one label that is noise.
+- Each clause is run once. Its label says what removing it did in that run, not how reliably it does it.
+- The per-rule changes add up to the clause's change but are not classified; with a few attacks per rule, a change of 1 or 2 there is within noise.
+
+For a clause that matters to you, raise `--baseline-runs`, which makes the floor a better estimate (more runs catch more of the flaky attacks without making it larger than the variation they really cause), and rerun to see whether the label holds.
 
 ### Flags
 

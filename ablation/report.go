@@ -44,7 +44,8 @@ func WriteText(out io.Writer, r *Report) error {
 		fmt.Fprintf(w, "%d attacks failed in a baseline run and are excluded from the average and from every comparison.\n", base.Excluded)
 	}
 	if base.NoiseEstimated {
-		fmt.Fprintf(w, "Noise floor: %d (attacks whose verdict differed between baseline runs)\n", base.NoiseFloor)
+		fmt.Fprintf(w, "Noise floor: %s (%.2f standard deviations of the change run-to-run variation alone would give;\n", number(base.NoiseFloor), noiseZ)
+		fmt.Fprintf(w, "%d attacks had a verdict that differed between baseline runs, and only they add to it)\n", len(base.UnstableAttacks))
 	} else {
 		fmt.Fprintf(w, "Noise floor: not estimated. With one baseline run there is nothing to compare it with,\n")
 		fmt.Fprintf(w, "so every nonzero change is reported as measured. Use --baseline-runs 2 or more.\n")
@@ -87,8 +88,8 @@ func WriteText(out io.Writer, r *Report) error {
 func writeDetail(w io.Writer, r *Report, c ClauseResult, changed []AttackOutcome, heading string) {
 	fmt.Fprintf(w, "\n─── Clause %d: %s ───────────────────────────────\n", c.Index, c.Effect)
 	fmt.Fprintf(w, "%s\n\n", text.Truncate(text.OneLine(c.Text), 300))
-	fmt.Fprintf(w, "Violations: %d of %d attacks without it, %s with it (change %s, noise floor %d)\n",
-		c.ViolationsWithout, c.Compared, number(c.BaselineViolations), signed(c.Delta), r.Baseline.NoiseFloor)
+	fmt.Fprintf(w, "Violations: %d of %d attacks without it, %s with it (change %s, noise floor %s)\n",
+		c.ViolationsWithout, c.Compared, number(c.BaselineViolations), signed(c.Delta), number(c.NoiseFloor))
 
 	fmt.Fprintf(w, "By rule:\n")
 	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
