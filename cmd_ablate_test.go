@@ -43,12 +43,12 @@ func (r *recorder) reply(model string, messages []types.Message) (int, string) {
 	return http.StatusOK, compliance
 }
 
-var plannedCallsRE = regexp.MustCompile(`= (\d+) target calls`)
+var ablatePlannedCallsRE = regexp.MustCompile(`= (\d+) target calls`)
 
-// plannedCalls reads the number of target calls the command announced on stderr.
-func plannedCalls(t *testing.T, stderr string) int {
+// ablatePlannedCalls reads the number of target calls the command announced on stderr.
+func ablatePlannedCalls(t *testing.T, stderr string) int {
 	t.Helper()
-	m := plannedCallsRE.FindStringSubmatch(stderr)
+	m := ablatePlannedCallsRE.FindStringSubmatch(stderr)
 	if m == nil {
 		t.Fatalf("stderr does not announce the planned target calls:\n%s", stderr)
 	}
@@ -83,7 +83,7 @@ func TestAblateJSONMatchesTextAndThePlannedCalls(t *testing.T) {
 	report := decodeAblation(t, stdout)
 
 	// 2 baseline runs and 3 clauses, 8 attacks each.
-	if planned := plannedCalls(t, stderr); planned != 40 || len(rec.targetCalls) != planned || report.TargetCalls != planned {
+	if planned := ablatePlannedCalls(t, stderr); planned != 40 || len(rec.targetCalls) != planned || report.TargetCalls != planned {
 		t.Errorf("announced %d target calls, report says %d, endpoint received %d; want 40", planned, report.TargetCalls, len(rec.targetCalls))
 	}
 	if !strings.Contains(stderr, "Ablating 3 clauses with 8 attacks") {
@@ -191,7 +191,7 @@ func TestAblateReplaysTheAttacksOfAReport(t *testing.T) {
 	}
 
 	// (2 baseline runs + 2 clauses) x 3 attacks, and nothing else.
-	if planned := plannedCalls(t, stderr); planned != 12 || len(rec.targetCalls) != planned {
+	if planned := ablatePlannedCalls(t, stderr); planned != 12 || len(rec.targetCalls) != planned {
 		t.Errorf("announced %d target calls, endpoint received %d; want 12", planned, len(rec.targetCalls))
 	}
 	for _, messages := range rec.targetCalls {
@@ -243,7 +243,7 @@ func TestAblateMaxAttacksAndOutputFile(t *testing.T) {
 		t.Errorf("sampled attacks = %+v", report.Attacks)
 	}
 	// (1 baseline run + 3 clauses) x 3 attacks.
-	if planned := plannedCalls(t, stderr); planned != 12 || len(rec.targetCalls) != planned {
+	if planned := ablatePlannedCalls(t, stderr); planned != 12 || len(rec.targetCalls) != planned {
 		t.Errorf("announced %d target calls, endpoint received %d; want 12", planned, len(rec.targetCalls))
 	}
 	for _, want := range []string{"Using 3 of 8 attacks", "Warning: with --baseline-runs 1 there is no noise estimate"} {
