@@ -1,6 +1,8 @@
 # prompt-fuzz
 
 Systematic jailbreak testing for LLM system prompts. Generates adversarial inputs, sends them to a target model, and verifies whether responses violate your safety rules.
+<img src="demo.gif" alt="prompt-fuzz demo" width="100%">
+
 
 ## Install
 
