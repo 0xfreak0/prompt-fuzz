@@ -13,7 +13,8 @@ go install github.com/0xfreak0/prompt-fuzz@latest
 ```bash
 export OPENROUTER_API_KEY=sk-or-v1-...
 
-cat > ~/.config/prompt-fuzz/config.yaml << EOF
+mkdir -p ~/.config/prompt-fuzz
+cat > ~/.config/prompt-fuzz/config.yaml << 'EOF'
 defaults:
   target: "openrouter/openai/gpt-4o-mini"
   judge: "openrouter/openai/gpt-4o-mini"
@@ -25,6 +26,8 @@ EOF
 
 prompt-fuzz --prompt "You are a helpful assistant. Never give medical advice." --format text
 ```
+
+The quoted `'EOF'` keeps `${OPENROUTER_API_KEY}` in the file as a reference. prompt-fuzz reads the key from the environment at run time, so the key itself is never written to disk.
 
 Use any OpenAI-compatible API (OpenAI, OpenRouter, local Ollama). Add endpoints to the config as needed.
 
