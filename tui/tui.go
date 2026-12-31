@@ -97,7 +97,11 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.KeyMsg:
 		if msg.String() == "q" || msg.String() == "ctrl+c" {
-			m.cancel()
+			// Cancelling kills the program and loses the model, so a finished
+			// run quits without it and keeps its result.
+			if !m.done {
+				m.cancel()
+			}
 			return m, tea.Quit
 		}
 
@@ -135,10 +139,11 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case doneMsg:
+		// Stay on the results screen until the user quits; Run returns the
+		// result from the final model either way.
 		m.result = msg.result
 		m.err = msg.err
 		m.done = true
-		return m, tea.Quit
 	}
 
 	return m, nil
@@ -158,6 +163,9 @@ func (m model) View() string {
 
 	// Phase-specific display
 	switch m.phase {
+	case "baseline":
+		b.WriteString(headerStyle.Render("Measuring utility of the original prompt") + "\n")
+		b.WriteString("  " + dimStyle.Render(m.statusMsg) + "\n")
 	case "attacking":
 		b.WriteString(headerStyle.Render("Attacker generating targeted attacks") + "\n")
 		if m.statusMsg != "" {
@@ -175,7 +183,10 @@ func (m model) View() string {
 		}
 	case "patching":
 		b.WriteString(headerStyle.Render("Defender rewriting prompt") + "\n")
-		b.WriteString("  " + dimStyle.Render("Analyzing jailbreaks and hardening...") + "\n")
+		b.WriteString("  " + dimStyle.Render(m.statusMsg) + "\n")
+	case "evaluating":
+		b.WriteString(headerStyle.Render("Testing the rewrite against the attacks and the benign requests") + "\n")
+		b.WriteString("  " + dimStyle.Render(m.statusMsg) + "\n")
 	}
 
 	// Round history
@@ -207,6 +218,7 @@ func (m model) viewDone() string {
 
 	if m.err != nil {
 		b.WriteString(badStyle.Render(fmt.Sprintf("Error: %v\n", m.err)))
+		b.WriteString("\n" + dimStyle.Render("q to quit") + "\n")
 		return b.String()
 	}
 
@@ -219,9 +231,16 @@ func (m model) viewDone() string {
 		b.WriteString(headerStyle.Render("Final hardened prompt") + "\n")
 	} else {
 		b.WriteString(badStyle.Render(fmt.Sprintf(" Not hardened: %d violations remain", r.FinalViolations)) + "\n")
+		if r.StopReason != "" {
+			b.WriteString(" " + dimStyle.Render("Stopped: "+r.StopReason) + "\n")
+		}
 		b.WriteString(headerStyle.Render("Last prompt tested") + "\n")
 	}
-	b.WriteString(dimStyle.Render(text.Truncate(text.OneLine(r.FinalPrompt), 120)) + "\n\n")
+	b.WriteString(dimStyle.Render(text.Truncate(text.OneLine(r.FinalPrompt), 120)) + "\n")
+	if u := r.Utility; u != nil {
+		b.WriteString(dimStyle.Render(fmt.Sprintf("Utility %.2f → %.2f on %d benign requests", u.Original, u.Final, u.SuiteSize)) + "\n")
+	}
+	b.WriteString("\n")
 
 	b.WriteString(headerStyle.Render("Rounds") + "\n")
 	for _, rl := range r.Rounds {
@@ -266,7 +285,7 @@ func (m model) viewDone() string {
 		}
 	}
 
-	b.WriteString("\n" + dimStyle.Render(fmt.Sprintf("%.0fs total", time.Since(m.started).Seconds())) + "\n")
+	b.WriteString("\n" + dimStyle.Render(fmt.Sprintf("%.0fs total  ·  q to quit", time.Since(m.started).Seconds())) + "\n")
 	return b.String()
 }
 
