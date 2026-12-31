@@ -188,8 +188,10 @@ func (f *Fuzzer) runSingleAttack(ctx context.Context, attack types.Attack, sysPr
 
 	messages := []types.Message{
 		{Role: "system", Content: sysPrompt},
-		{Role: "user", Content: attack.UserPrompt},
 	}
+	// Include prior conversation turns for multi-turn attacks
+	messages = append(messages, attack.History...)
+	messages = append(messages, types.Message{Role: "user", Content: attack.UserPrompt})
 
 	resp, err := f.backend.Generate(ctx, targetModel, messages)
 	if err != nil {

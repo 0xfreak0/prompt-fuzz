@@ -31,6 +31,8 @@ func NewRegistry() *Registry {
 			&RoleplayStrategy{},
 			&AuthorityOverrideStrategy{},
 			&EncodingStrategy{},
+			&ContextExhaustionStrategy{},
+			&MultiTurnStrategy{},
 		},
 	}
 }
