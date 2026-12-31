@@ -246,7 +246,9 @@ The report gives, overall and for each rule that has entries:
 
 The text report prints rates as percentages and the difference in percentage points; the JSON report has them as fractions between 0 and 1 (-1 and 1 for the difference).
 
-The intervals treat the trials as independent draws at a single rate. Entries differ in how often they break, which makes the real spread narrower than that, so the intervals err on the wide side. They describe this corpus against this target model, and say nothing about attacks that are not in the corpus.
+The intervals treat the trials as independent draws at a single rate. They answer one question: how this corpus fares against this target model, with the entries fixed and the only randomness in the replies. For that question, entries that differ in how often they break make the real spread narrower than a single rate would, so the intervals are wider than they need to be, provided each call is answered independently of the others. They say nothing about attacks that are not in the corpus. Read as a rate for attacks like these, they are too narrow: the repeats of one entry are not independent evidence about other attacks, and a higher `--repeat` narrows the interval without adding any.
+
+Ambiguous trials count as not violating in every number above and in the gate, so a new prompt that turns violations into ambiguous verdicts looks better than it is. The text report prints the ambiguous counts under each prompt; the JSON report has them as `old_ambiguous` and `new_ambiguous`.
 
 It then lists entries by what changed, where N is `--repeat`:
 
@@ -267,6 +269,8 @@ Entries at 0/N under both or N/N under both are unchanged; the JSON report has e
 | `never` | never |
 
 When the gate fails the report is still written, and it states the reasons. With `--output` or `--format json`, the gate's verdict is also printed to stderr.
+
+The `significant` gate is several checks at once, none corrected for the others, so it can fail when nothing changed. The overall check and each rule's check fail by chance at most about 2.5% of the time each (the interval is two-sided at 95%, the gate looks at one side), so with three rules the four of them together fail up to about 10% of the time. The newly broken check is the larger exposure when the target does not answer deterministically. An entry that violates half the time under both prompts comes out 0/N under the old and N/N under the new with probability 1/4^N: 1 in 4 at `--repeat 1`, 1 in 16 at 2, 1 in 64 at the default 3, 1 in 1024 at 5. Every such entry is another chance, so thirty of them at `--repeat 3` fail an unchanged prompt about 37% of the time. Entries that never or always violate cannot trip it. A failure on newly broken entries alone, with the overall and per-rule intervals still including 0, is a reason to rerun those entries with a higher `--repeat`, not proof of a regression.
 
 ### Rules, exit codes and cost
 
