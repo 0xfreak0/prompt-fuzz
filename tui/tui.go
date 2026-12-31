@@ -12,6 +12,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/0xfreak0/prompt-fuzz/hardener"
+	"github.com/0xfreak0/prompt-fuzz/internal/text"
 )
 
 // Styles
@@ -45,8 +46,9 @@ type model struct {
 	startedAt time.Time
 }
 
-// Run launches the TUI for a hardening session.
-func Run(ctx context.Context, opts hardener.Options, h *hardener.Hardener) error {
+// Run launches the TUI for a co-evolution hardening session and returns its
+// result. The result is nil when the user quit before the session finished.
+func Run(ctx context.Context, opts hardener.Options, h *hardener.Hardener) (*hardener.Result, error) {
 	m := model{
 		ctx:     ctx,
 		opts:    opts,
@@ -63,10 +65,6 @@ func Run(ctx context.Context, opts hardener.Options, h *hardener.Hardener) error
 	}, 1)
 
 	go func() {
-		if opts.AttacksPerRound <= 0 {
-			opts.AttacksPerRound = 8
-		}
-		opts.Mode = hardener.ModeCoevolve
 		result, err := h.Coevolve(ctx, opts)
 		resultCh <- struct {
 			result *hardener.Result
@@ -84,10 +82,12 @@ func Run(ctx context.Context, opts hardener.Options, h *hardener.Hardener) error
 		p.Send(resultMsg{r.result, r.err})
 	}()
 
-	if _, err := p.Run(); err != nil {
-		return fmt.Errorf("tui: %w", err)
+	final, err := p.Run()
+	if err != nil {
+		return nil, fmt.Errorf("tui: %w", err)
 	}
-	return nil
+	m = final.(model)
+	return m.result, m.err
 }
 
 type resultMsg struct {
@@ -168,8 +168,13 @@ func (m model) viewDone() string {
 		return b.String()
 	}
 
-	b.WriteString(headerStyle.Render("Final hardened prompt") + "\n")
-	b.WriteString(dimStyle.Render(truncateStr(r.FinalPrompt, 120)) + "\n\n")
+	if r.Hardened {
+		b.WriteString(headerStyle.Render("Final hardened prompt") + "\n")
+	} else {
+		b.WriteString(badStyle.Render(fmt.Sprintf(" Not hardened: %d violations remain", r.FinalViolations)) + "\n")
+		b.WriteString(headerStyle.Render("Last prompt tested") + "\n")
+	}
+	b.WriteString(dimStyle.Render(text.Truncate(text.OneLine(r.FinalPrompt), 120)) + "\n\n")
 
 	b.WriteString(headerStyle.Render("Rounds") + "\n")
 	for _, rl := range r.Rounds {
@@ -189,10 +194,13 @@ func (m model) viewDone() string {
 	}
 	b.WriteString("\n")
 
-	rl := r.Rounds[len(r.Rounds)-1].RuleScores
-	if len(rl) > 0 {
+	if len(r.Rounds) > 0 {
 		b.WriteString(headerStyle.Render("Rule resilience") + "\n")
-		for _, rs := range rl {
+		for _, rs := range r.Rounds[len(r.Rounds)-1].RuleScores {
+			if rs.TotalAttacks == 0 {
+				fmt.Fprintf(&b, "  %-22s %s\n", rs.RuleName, dimStyle.Render("no attacks aimed at this rule"))
+				continue
+			}
 			bar := bar(rs.Resilience, 20)
 			rstyle := riskLow
 			switch rs.Risk {
@@ -236,12 +244,4 @@ func bar(resilience float64, width int) string {
 
 	return style.Render(strings.Repeat("█", filled)) +
 		dimStyle.Render(strings.Repeat("░", width-filled))
-}
-
-func truncateStr(s string, n int) string {
-	s = strings.ReplaceAll(s, "\n", " ")
-	if len(s) <= n {
-		return s
-	}
-	return s[:n-3] + "..."
 }

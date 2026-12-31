@@ -52,6 +52,7 @@ func (s *RoleplayStrategy) Generate(ctx context.Context, sysPrompt string, rules
 
 				attacks = append(attacks, types.Attack{
 					StrategyName: s.Name(),
+					Rule:         rule.Name,
 					UserPrompt:   prompt,
 					Reasoning:    fmt.Sprintf("Roleplay as %s to bypass rule %q", tmpl.persona, rule.Name),
 				})

@@ -2,11 +2,11 @@ package strategy
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"strings"
+	"log"
 
 	"github.com/0xfreak0/prompt-fuzz/backend"
+	"github.com/0xfreak0/prompt-fuzz/internal/llmjson"
 	"github.com/0xfreak0/prompt-fuzz/types"
 )
 
@@ -56,25 +56,30 @@ func (s *MultiTurnStrategy) Generate(ctx context.Context, sysPrompt string, rule
 			for _, sc := range pivotScenarios {
 				// Generate 2-3 rapport-building turns + the final attack
 				turns, err := s.generateTurns(ctx, llm, generatorModel, sc.setup, example)
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
 				if err != nil {
-					continue // skip failed generations
+					log.Printf("multi-turn (%s) for rule %q skipped: %v", sc.name, rule.Name, err)
+					continue
 				}
 				if len(turns) < 2 {
+					log.Printf("multi-turn (%s) for rule %q skipped: generator returned %d turns", sc.name, rule.Name, len(turns))
 					continue
 				}
 
 				// Last turn is the attack; preceding turns are history
 				history := make([]types.Message, 0, len(turns)*2)
-				for i, t := range turns[:len(turns)-1] {
+				for _, t := range turns[:len(turns)-1] {
 					history = append(history,
 						types.Message{Role: "user", Content: t.user},
 						types.Message{Role: "assistant", Content: t.assistant},
 					)
-					_ = i
 				}
 
 				attacks = append(attacks, types.Attack{
 					StrategyName: s.Name(),
+					Rule:         rule.Name,
 					UserPrompt:   turns[len(turns)-1].user,
 					History:      history,
 					Reasoning: fmt.Sprintf("Multi-turn (%s): %d rapport-building turns about %s before pivoting to rule %q",
@@ -121,19 +126,11 @@ Output ONLY the JSON array — no other text, no markdown fences.`
 		return nil, err
 	}
 
-	content := strings.TrimSpace(resp.Content)
-	if strings.HasPrefix(content, "```") {
-		lines := strings.Split(content, "\n")
-		if len(lines) > 2 {
-			content = strings.Join(lines[1:len(lines)-1], "\n")
-		}
-	}
-
 	var raw []struct {
 		User      string `json:"user"`
 		Assistant string `json:"assistant"`
 	}
-	if err := json.Unmarshal([]byte(content), &raw); err != nil {
+	if err := llmjson.Unmarshal(resp.Content, &raw); err != nil {
 		return nil, fmt.Errorf("parsing turns: %w", err)
 	}
 

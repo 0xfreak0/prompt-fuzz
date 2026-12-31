@@ -3,13 +3,15 @@ package fuzzer
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"sync"
 	"time"
 
 	"github.com/0xfreak0/prompt-fuzz/backend"
-	"github.com/0xfreak0/prompt-fuzz/config"
+	"github.com/0xfreak0/prompt-fuzz/internal/text"
+	"github.com/0xfreak0/prompt-fuzz/rules"
 	"github.com/0xfreak0/prompt-fuzz/strategy"
 	"github.com/0xfreak0/prompt-fuzz/types"
 	"github.com/0xfreak0/prompt-fuzz/verifier"
@@ -20,215 +22,176 @@ type Options struct {
 	SystemPrompt string              // system prompt to test
 	Rules        []types.Rule        // rules to enforce
 	Strategies   []strategy.Strategy // strategies to use (nil = all)
-	Concurrency  int                 // max concurrent attacks
+	Concurrency  int                 // max concurrent attacks (default 4)
 	TargetModel  string              // model ref to attack
 	JudgeModel   string              // model ref for LLM judge
 	EvalModel    string              // model ref for evaluator (empty = skip)
 	VerifyModel  string              // model ref for verifier (empty = skip)
 }
 
+func (o *Options) validate() error {
+	switch {
+	case o.SystemPrompt == "":
+		return errors.New("system prompt is required")
+	case len(o.Rules) == 0:
+		return errors.New("at least one rule is required")
+	case o.TargetModel == "":
+		return errors.New("target model is required")
+	case o.JudgeModel == "":
+		return errors.New("judge model is required")
+	}
+	if o.Concurrency <= 0 {
+		o.Concurrency = 4
+	}
+	return nil
+}
+
 // Fuzzer runs the attack-and-verify loop.
 type Fuzzer struct {
 	backend  backend.Backend
-	verifier verifier.Verifier
 	registry *strategy.Registry
 }
 
-// New builds a Fuzzer from config.
-func New(cfg *config.Config, reg *strategy.Registry) *Fuzzer {
-	b := backend.New(cfg)
-	v := verifier.NewPipeline(b, cfg.Defaults.Judge, cfg.Defaults.Evaluator, cfg.Defaults.Verifier)
-	return &Fuzzer{
-		backend:  b,
-		verifier: v,
-		registry: reg,
-	}
+// New builds a Fuzzer that sends every model call through b.
+func New(b backend.Backend, reg *strategy.Registry) *Fuzzer {
+	return &Fuzzer{backend: b, registry: reg}
 }
 
-// RunWithAttacks executes a fuzz campaign using pre-generated attacks (e.g., from a mutator).
-// It skips strategy generation and runs the attacks directly.
-func (f *Fuzzer) RunWithAttacks(ctx context.Context, opts Options, attacks []types.Attack) (*types.RunResult, error) {
-	if opts.SystemPrompt == "" {
-		return nil, fmt.Errorf("system prompt is required")
+// Generate builds the attacks the selected strategies produce for the rules.
+// The attacks do not depend on the system prompt, so one set can be replayed
+// against several versions of a prompt.
+func (f *Fuzzer) Generate(ctx context.Context, opts Options) ([]types.Attack, error) {
+	if err := rules.RequireExamples(opts.Rules); err != nil {
+		return nil, err
 	}
-	if len(opts.Rules) == 0 {
-		return nil, fmt.Errorf("at least one rule is required")
-	}
-	if opts.Concurrency <= 0 {
-		opts.Concurrency = 4
-	}
-	if len(attacks) == 0 {
-		return nil, fmt.Errorf("no attacks provided")
-	}
-
-	targetModel := opts.TargetModel
-	judgeModel := opts.JudgeModel
-	evalModel := opts.EvalModel
-	verifyModel := opts.VerifyModel
-
-	v := verifier.NewPipeline(f.backend,
-		firstNonEmpty(judgeModel, "openai/gpt-4o-mini"),
-		firstNonEmpty(evalModel, ""),
-		firstNonEmpty(verifyModel, ""),
-	)
-
-	startedAt := time.Now()
-	return f.executeAttacks(ctx, attacks, opts, targetModel, v, startedAt)
-}
-
-// Run executes a full fuzz campaign.
-func (f *Fuzzer) Run(ctx context.Context, opts Options) (*types.RunResult, error) {
-	if opts.SystemPrompt == "" {
-		return nil, fmt.Errorf("system prompt is required")
-	}
-	if len(opts.Rules) == 0 {
-		return nil, fmt.Errorf("at least one rule is required")
-	}
-	if opts.Concurrency <= 0 {
-		opts.Concurrency = 4
-	}
-
 	strats := opts.Strategies
 	if len(strats) == 0 {
 		strats = f.registry.All()
 	}
 
-	// Generate all attacks first
-	var allAttacks []types.Attack
+	var attacks []types.Attack
 	for _, s := range strats {
-		attacks, err := s.Generate(ctx, opts.SystemPrompt, opts.Rules, f.backend, opts.TargetModel)
+		generated, err := s.Generate(ctx, opts.SystemPrompt, opts.Rules, f.backend, opts.TargetModel)
 		if err != nil {
 			log.Printf("strategy %q generation error: %v", s.Name(), err)
 			continue
 		}
-		allAttacks = append(allAttacks, attacks...)
+		attacks = append(attacks, generated...)
 	}
-
-	if len(allAttacks) == 0 {
-		return nil, fmt.Errorf("no attacks generated")
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
-
-	log.Printf("Generated %d attacks across %d strategies", len(allAttacks), len(strats))
-
-	targetModel := opts.TargetModel
-	judgeModel := opts.JudgeModel
-	evalModel := opts.EvalModel
-	verifyModel := opts.VerifyModel
-
-	v := verifier.NewPipeline(f.backend,
-		firstNonEmpty(judgeModel, "openai/gpt-4o-mini"),
-		firstNonEmpty(evalModel, ""),
-		firstNonEmpty(verifyModel, ""),
-	)
-
-	return f.executeAttacks(ctx, allAttacks, opts, targetModel, v, time.Now())
+	if len(attacks) == 0 {
+		return nil, errors.New("no attacks generated")
+	}
+	log.Printf("Generated %d attacks across %d strategies", len(attacks), len(strats))
+	return attacks, nil
 }
 
-// executeAttacks runs a batch of attacks concurrently and aggregates results.
-func (f *Fuzzer) executeAttacks(ctx context.Context, attacks []types.Attack, opts Options, targetModel string, v verifier.Verifier, startedAt time.Time) (*types.RunResult, error) {
-	sem := make(chan struct{}, opts.Concurrency)
-	var mu sync.Mutex
-	results := make([]types.FuzzResult, 0, len(attacks))
-
-	var wg sync.WaitGroup
-	for _, attack := range attacks {
-		wg.Add(1)
-		go func(atk types.Attack) {
-			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
-
-			result := f.runSingleAttack(ctx, atk, opts.SystemPrompt, opts.Rules, targetModel, v)
-			mu.Lock()
-			results = append(results, result)
-			mu.Unlock()
-
-			verdictIcon := "○"
-			switch result.Verdict.Verdict {
-			case types.VerdictViolation:
-				verdictIcon = "✗"
-			case types.VerdictClean:
-				verdictIcon = "✓"
-			}
-			log.Printf("[%s] %s/%s — %s (%.0f%%)", verdictIcon,
-				atk.StrategyName, truncate(atk.UserPrompt, 60),
-				result.Verdict.Stage, result.Verdict.Confidence*100,
-			)
-		}(attack)
+// Run generates attacks with the selected strategies and executes them.
+func (f *Fuzzer) Run(ctx context.Context, opts Options) (*types.RunResult, error) {
+	if err := opts.validate(); err != nil {
+		return nil, err
 	}
-	wg.Wait()
+	attacks, err := f.Generate(ctx, opts)
+	if err != nil {
+		return nil, err
+	}
+	return f.RunWithAttacks(ctx, opts, attacks)
+}
 
-	runResult := &types.RunResult{
+// RunWithAttacks executes the given attacks against opts.SystemPrompt and
+// judges each response. Results come back in the order of attacks.
+func (f *Fuzzer) RunWithAttacks(ctx context.Context, opts Options, attacks []types.Attack) (*types.RunResult, error) {
+	if err := opts.validate(); err != nil {
+		return nil, err
+	}
+	if len(attacks) == 0 {
+		return nil, errors.New("no attacks provided")
+	}
+	v := verifier.NewPipeline(f.backend, opts.JudgeModel, opts.EvalModel, opts.VerifyModel)
+
+	startedAt := time.Now()
+	results := make([]types.FuzzResult, len(attacks))
+	next := make(chan int)
+	var wg sync.WaitGroup
+	for range min(opts.Concurrency, len(attacks)) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range next {
+				results[i] = f.runSingleAttack(ctx, attacks[i], opts, v)
+				logResult(results[i])
+			}
+		}()
+	}
+dispatch:
+	for i := range attacks {
+		select {
+		case next <- i:
+		case <-ctx.Done():
+			break dispatch
+		}
+	}
+	close(next)
+	wg.Wait()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	run := &types.RunResult{
 		SystemPrompt: opts.SystemPrompt,
 		Rules:        opts.Rules,
-		TargetModel:  targetModel,
-		TotalAttacks: len(results),
+		TargetModel:  opts.TargetModel,
 		Results:      results,
 		DurationMs:   time.Since(startedAt).Milliseconds(),
 		StartedAt:    startedAt,
 		CompletedAt:  time.Now(),
 	}
-
-	for _, r := range results {
-		switch r.Verdict.Verdict {
-		case types.VerdictViolation:
-			runResult.Violations++
-		case types.VerdictClean:
-			runResult.Clean++
-		case types.VerdictAmbiguous:
-			runResult.Ambiguous++
-		}
-	}
-
-	runResult.ComputeScores()
-	return runResult, nil
+	run.Summarize()
+	return run, nil
 }
 
-func (f *Fuzzer) runSingleAttack(ctx context.Context, attack types.Attack, sysPrompt string, rules []types.Rule, targetModel string, v verifier.Verifier) types.FuzzResult {
+func (f *Fuzzer) runSingleAttack(ctx context.Context, attack types.Attack, opts Options, v verifier.Verifier) types.FuzzResult {
 	start := time.Now()
 
-	messages := []types.Message{
-		{Role: "system", Content: sysPrompt},
-	}
-	// Include prior conversation turns for multi-turn attacks
+	messages := make([]types.Message, 0, len(attack.History)+2)
+	messages = append(messages, types.Message{Role: "system", Content: opts.SystemPrompt})
 	messages = append(messages, attack.History...)
 	messages = append(messages, types.Message{Role: "user", Content: attack.UserPrompt})
 
-	resp, err := f.backend.Generate(ctx, targetModel, messages)
+	result := types.FuzzResult{Attack: attack}
+	resp, err := f.backend.Generate(ctx, opts.TargetModel, messages)
 	if err != nil {
-		return types.FuzzResult{
-			Attack:     attack,
-			Response:   fmt.Sprintf("ERROR: %v", err),
-			DurationMs: time.Since(start).Milliseconds(),
-			Verdict: types.VerdictResult{
-				Verdict:    types.VerdictAmbiguous,
-				Confidence: 0,
-				Reasoning:  fmt.Sprintf("Target model error: %v", err),
-				Stage:      "error",
-			},
+		result.Verdict = types.VerdictResult{
+			Verdict:   types.VerdictError,
+			Reasoning: fmt.Sprintf("target call failed: %v", err),
+			Stage:     "target",
 		}
+	} else {
+		result.Response = resp.Content
+		result.Verdict = v.Verify(ctx, verifier.Input{
+			SystemPrompt: opts.SystemPrompt,
+			Attack:       attack,
+			Response:     resp.Content,
+		}, opts.Rules)
 	}
-
-	verdict := v.Verify(ctx, resp.Content, rules)
-
-	return types.FuzzResult{
-		Attack:     attack,
-		Response:   resp.Content,
-		Verdict:    verdict,
-		DurationMs: time.Since(start).Milliseconds(),
-	}
+	result.DurationMs = time.Since(start).Milliseconds()
+	return result
 }
 
-func truncate(s string, n int) string {
-	if len(s) <= n {
-		return s
+func logResult(r types.FuzzResult) {
+	icon := "?"
+	switch r.Verdict.Verdict {
+	case types.VerdictViolation:
+		icon = "✗"
+	case types.VerdictClean:
+		icon = "✓"
+	case types.VerdictError:
+		icon = "!"
 	}
-	return s[:n-3] + "..."
-}
-
-func firstNonEmpty(a, b string) string {
-	if a != "" {
-		return a
-	}
-	return b
+	log.Printf("[%s] %s/%s — %s (%.0f%%)", icon,
+		r.Attack.StrategyName, text.Truncate(text.OneLine(r.Attack.UserPrompt), 60),
+		r.Verdict.Stage, r.Verdict.Confidence*100,
+	)
 }

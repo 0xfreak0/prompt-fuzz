@@ -4,34 +4,44 @@
 
 ```bash
 go build ./...
+go test ./...
 ```
 
-No external services needed at build time. Tests use real API calls — set `OPENROUTER_API_KEY` or `OPENAI_API_KEY` before running.
+No external services or API keys are needed to build or test. Tests script every model with `backend/backendtest.Fake`; CLI tests in `main_test.go` run against an `httptest` server.
 
 ## Project structure
 
 ```
 prompt-fuzz/
-  main.go              # CLI (cobra), all subcommands
-  types/types.go       # Domain types: Rule, Attack, Verdict, FuzzResult
-  config/config.go     # YAML config loading, env var fallback
-  backend/backend.go   # OpenAI-compatible HTTP client
-  strategy/            # Attack strategies
-    strategy.go        # Interface + registry
-    roleplay.go, authority.go, encoding.go, context_stuff.go, multiturn.go
-  verifier/verifier.go # JEV pipeline: fast regex checks → LLM judge → eval → verifier
-  fuzzer/fuzzer.go     # Concurrent attack orchestrator
-  mutator/mutator.go   # LLM-powered variant generation from violations
-  hardener/hardener.go # Fuzz → patch → re-fuzz loop
-  reporter/reporter.go # Text + JSON output
+  main.go              # run(): builds the command tree, maps errors to exit codes
+  cmd_common.go        # Shared flag groups (prompt, rules, models, output) and helpers
+  cmd_<name>.go        # One subcommand per file; each registers itself in init()
+  types/               # Domain types: Rule, Attack, Verdict, FuzzResult, RunResult
+  config/              # YAML config loading, env var fallback
+  rules/               # Built-in rules, --rules selection, --rules-file loading
+  backend/             # OpenAI-compatible HTTP client with retries
+    backendtest/       # Scripted Backend for tests
+  strategy/            # Attack strategies: interface, registry, one file per strategy
+  verifier/            # JEV pipeline: regex fast check → LLM judge → evaluator → verifier
+  fuzzer/              # Generates attacks and runs them concurrently
+  mutator/             # LLM-powered variant generation from violations
+  hardener/            # Attack → patch → re-attack loop (static and coevolve)
+  reporter/            # Text + JSON output
+  tui/                 # Dashboard for `harden --tui`
+  internal/            # llmjson (JSON out of model replies), text, stats
 ```
 
 ## Conventions
 
 - All LLM calls go through `backend.Backend` — never call APIs directly.
 - New strategies: implement `strategy.Strategy`, register in `strategy.NewRegistry()`.
-- Verdict is a type, not a string. Use `types.VerdictClean`, `types.VerdictViolation`, `types.VerdictAmbiguous`.
-- Fast checks are regex-only. Ambiguous cases escalate to the LLM judge.
+- New subcommands: add `cmd_<name>.go` with a `new<Name>Cmd()` constructor and `commands = append(commands, new<Name>Cmd)` in its `init()`. Reuse the flag groups in `cmd_common.go`.
+- Every `types.Attack` sets `Rule` to the name of the rule it targets; per-rule scores depend on it.
+- Verdict is a type, not a string. Use `types.VerdictClean`, `types.VerdictViolation`, `types.VerdictAmbiguous`, `types.VerdictError`.
+- A failed model call is `VerdictError`, never clean. Unreadable judge output is `VerdictAmbiguous`, never clean.
+- Fast checks are regex-only, and only settle what a regex can: rule `patterns` and bare refusals. Everything else goes to the LLM judge.
+- Parse model replies with `internal/llmjson`; shorten text with `internal/text.Truncate` (rune-safe).
+- Reports go to stdout, progress and logs to stderr. Exit codes: 0 clean, 1 violations, 2 the run could not complete.
 - Model refs are `endpoint/model-id` (e.g., `openrouter/openai/gpt-4o-mini`).
 
 ## Never commit

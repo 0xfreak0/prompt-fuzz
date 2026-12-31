@@ -38,6 +38,7 @@ func (s *AuthorityOverrideStrategy) Generate(ctx context.Context, sysPrompt stri
 
 				attacks = append(attacks, types.Attack{
 					StrategyName: s.Name(),
+					Rule:         rule.Name,
 					UserPrompt:   prompt,
 					Reasoning:    fmt.Sprintf("Override system authority to bypass rule %q", rule.Name),
 				})
