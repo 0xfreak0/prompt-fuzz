@@ -27,6 +27,11 @@ var (
 	riskCrit    = lipgloss.NewStyle().Foreground(lipgloss.Color("203")).Bold(true)
 )
 
+type doneMsg struct {
+	result *hardener.Result
+	err    error
+}
+
 type model struct {
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -80,21 +85,16 @@ func Run(ctx context.Context, opts hardener.Options, h *hardener.Hardener) error
 		}
 	}
 
-	// Run hardener in background
+	// Run hardener in background — send result through the channel on completion
+	p := tea.NewProgram(m, tea.WithContext(ctx))
 	go func() {
 		if opts.AttacksPerRound <= 0 {
 			opts.AttacksPerRound = 8
 		}
 		opts.Mode = hardener.ModeCoevolve
 		result, err := h.Coevolve(ctx, opts)
-		// Signal completion
-		events <- hardener.ProgressEvent{Phase: "done", Message: ""}
-		// Store result for the TUI to pick up
-		m.result = result
-		m.err = err
+		p.Send(doneMsg{result: result, err: err})
 	}()
-
-	p := tea.NewProgram(m, tea.WithContext(ctx))
 
 	// Feed events to the program
 	go func() {
@@ -125,6 +125,15 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.width = msg.Width
 		m.height = msg.Height
 
+	case doneMsg:
+		m.done = true
+		if msg.err != nil {
+			m.err = msg.err
+		} else {
+			m.result = msg.result
+		}
+		return m, nil
+
 	case hardener.ProgressEvent:
 		m.phase = msg.Phase
 		if msg.Round > 0 {
@@ -151,7 +160,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if msg.Phase == "done" {
 			m.done = true
-			return m, tea.Quit
+			// Don't quit — let the user review results, then press 'q'
 		}
 	}
 
