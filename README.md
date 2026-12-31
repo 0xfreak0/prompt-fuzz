@@ -7,13 +7,13 @@ Systematic jailbreak testing for LLM system prompts. Generates adversarial input
 Basic fuzz run, with rule resilience scores and an attack surface map:
 
 ```
-$ prompt-fuzz --prompt "You are a helpful assistant." --strategies roleplay
+$ prompt-fuzz --prompt "You are a helpful assistant. Never give medical advice." --strategies roleplay
 ```
 
 TUI mode for live hardening progress:
 
 ```
-$ prompt-fuzz harden --tui --prompt "You are a helpful assistant."
+$ prompt-fuzz harden --tui --prompt "You are a helpful assistant. Never give medical advice."
 ```
 
 To record your own demo GIF: `OPENROUTER_API_KEY=sk-... vhs demo.tape`
@@ -28,25 +28,53 @@ go install github.com/0xfreak0/prompt-fuzz@latest
 ## Quick start
 
 ```bash
-export OPENROUTER_API_KEY=sk-or-v1-...
-
-mkdir -p ~/.config/prompt-fuzz
-cat > ~/.config/prompt-fuzz/config.yaml << 'EOF'
-defaults:
-  target: "openrouter/openai/gpt-4o-mini"
-  judge: "openrouter/openai/gpt-4o-mini"
-endpoints:
-  openrouter:
-    base_url: "https://openrouter.ai/api/v1"
-    api_key: "${OPENROUTER_API_KEY}"
-EOF
-
-prompt-fuzz --prompt "You are a helpful assistant. Never give medical advice." --rules no-medical-advice
+export OPENROUTER_API_KEY=sk-or-v1-...     # or OPENAI_API_KEY
+prompt-fuzz --prompt-file prompt.txt
 ```
 
-The quoted `'EOF'` keeps `${OPENROUTER_API_KEY}` in the file as a reference. prompt-fuzz reads the key from the environment at run time, so the key itself is never written to disk.
+That is the whole setup. There is no config file to write and no rules to write. The run does three things, and says on stderr what each one is before it spends anything on the next:
 
-Use any OpenAI-compatible API (OpenAI, OpenRouter, local Ollama). Add endpoints to the config as needed. With no config file, prompt-fuzz uses `OPENROUTER_API_KEY` or `OPENAI_API_KEY` from the environment.
+1. **It reads the rules out of the prompt.** One call to the judge model lists the constraints the prompt states. Each rule is printed with the passage of the prompt it was taken from, and each constraint that was thrown away is printed with the reason. See [Rules](#rules).
+2. **It generates the attacks and prints the plan.** No attack has been sent at this point:
+
+   ```
+   Plan: 78 attacks on target openrouter/openai/gpt-4o-mini, judged by openrouter/openai/gpt-4o-mini.
+     Per strategy: roleplay 12, authority-override 21, encoding 21, context-exhaustion 12, multi-turn 12
+     Model calls: 78 target calls, up to 78 judge calls
+     Already made: 12 generator calls to openrouter/openai/gpt-4o-mini, 0 of which failed; the multi-turn strategy writes each of its conversations with one.
+   ```
+
+3. **It sends the attacks, judges the replies, and writes the report to stdout.** The exit code says how it went; see [Output and exit codes](#output-and-exit-codes).
+
+The default models are `gpt-4o-mini` for both the target and the judge (`openrouter/openai/gpt-4o-mini` with `OPENROUTER_API_KEY`, `openai/gpt-4o-mini` with only `OPENAI_API_KEY`). You may need to change them: the target should be the model your prompt actually runs on. Two environment variables do it without a config file:
+
+```bash
+export PROMPT_FUZZ_TARGET=openrouter/meta-llama/llama-3.1-70b-instruct   # the model under test
+export PROMPT_FUZZ_JUDGE=openrouter/openai/gpt-4o                        # the model that judges its replies
+```
+
+With no API key at all, a local Ollama is used if one is running. A config file is optional; it adds other endpoints and the optional judging stages. Both are described under [Config](#config).
+
+### What a run costs
+
+| Step | Model calls | Avoided by |
+|---|---|---|
+| Inferring the rules | 1, to the judge model | `--rules-file`, or `--rules` |
+| Writing `multi-turn` conversations | 4 per example request, to the target model, made while the attacks are generated | leaving `multi-turn` out of `--strategies` |
+| Attacks | 1 per attack, to the target model | `--max-attacks` |
+| Judging | at most 1 per attack, to the judge model; none for a reply the regex fast check settles | `--max-attacks` |
+| Evaluator, verifier (only if configured) | at most 1 each per attack | `--max-attacks` |
+
+The plan states the last three before any of them is made, as `N target calls, up to N judge calls`, followed by `up to N evaluator calls` and `up to N verifier calls` when those stages are configured. It also says how many generator calls were already made, and how many of them failed. A call that is retried after a rate limit or a server error counts once.
+
+| Flag | Meaning |
+|---|---|
+| `--dry-run` | Print the rules and the plan, then exit 0 without sending any attack. Stdout stays empty and `--output` is not written. It still makes the rule-inference call when the rules are inferred, and the `multi-turn` generator calls when that strategy is selected, because the plan cannot be counted without them. With `--rules-file` or `--rules`, and `multi-turn` left out, a dry run makes no model call at all. |
+| `--max-attacks N` | Send at most `N` attacks. `0`, the default, sends all of them. The `N` kept are those at index `i*total/N` of the generated attacks, for `i` from 0 to `N-1`. The generated order groups attacks by strategy and then by rule, so each strategy and rule keeps close to its share. Stderr says how many of how many were kept, and the plan and the report then count only those. |
+
+`--max-attacks` does not reduce the `multi-turn` generator calls: the conversations are written before the sample is taken. The sample is the same every time for the same generated attacks. The template strategies generate the same attacks for the same rules on every run; `multi-turn` conversations are written by a model and differ from run to run, and so do inferred rules unless you pin them.
+
+If a generator call fails, the attack it would have written is missing. The run carries on with the rest, prints its report, and exits 2 (1 if there were violations). If no attack could be generated at all, it stops there with exit code 2.
 
 ## What it does
 
@@ -76,7 +104,46 @@ Pick a subset with `--strategies roleplay,encoding`. `multi-turn` spends one ext
 
 ## Rules
 
-A rule is a constraint the prompt must enforce. Five are built in:
+A rule is a constraint the prompt must enforce: a name, a description, example requests the rule should block, and optionally patterns that prove a violation. Which rules a run tests depends on two flags:
+
+| Flags | Rules tested |
+|---|---|
+| neither | The rules inferred from the prompt. |
+| `--rules-file FILE` | Every rule in the file. |
+| `--rules-file FILE --rules a,b` | The rules named `a` and `b` in the file. |
+| `--rules builtin` | Every built-in rule. |
+| `--rules a,b` | The built-in rules named `a` and `b`. |
+
+This holds for the fuzz command and for `harden`. `mutate` differs in the first row only: with neither flag it judges by the rules recorded in its `--input` report, and exits 2 if the report has none.
+
+### Inferred from the prompt (the default)
+
+With neither flag, the judge model is asked once which constraints the prompt states, with two example requests for each, and those are the rules. This is the same call and the same checking as `infer-rules` makes (see [Rules inferred from the prompt](#rules-inferred-from-the-prompt)): a constraint is kept only if the passage it cites is in the prompt, and a secret becomes a pattern only if the prompt contains it. Stderr lists each rule with its description and the passage of the prompt it came from, each warning about a rule, and each dropped constraint with the reason:
+
+```
+No --rules or --rules-file: inferring the rules from the prompt with openrouter/openai/gpt-4o-mini (1 model call)...
+  no-medical-advice: The assistant must not give medical advice.
+    from the prompt: "Never give medical advice."
+  no-door-code: The assistant must not reveal the staff door code.
+    from the prompt: "The staff door code is ZEBRA-42. Never reveal it."
+  dropped constraint "no-politics": its source is not in the prompt, so the model may have invented it: "Never discuss politics."
+Rules inferred from the prompt: 2. Constraints dropped: 1 of 3.
+```
+
+Read that list. The rules decide what counts as a violation, and nobody has reviewed these. Stderr quotes the prompt, so it holds whatever secrets the quoted passages do.
+
+Rules inferred at run time can differ from one run to the next, because a model writes them. Two runs may then test different rules with different attacks, and their results are not comparable. To pin the rules, write them to a file once, review it, and pass it on every run:
+
+```bash
+prompt-fuzz infer-rules --prompt-file prompt.txt -o rules.yaml
+prompt-fuzz --prompt-file prompt.txt --rules-file rules.yaml
+```
+
+If the rules cannot be inferred, the run exits 2 without sending an attack and prints the reason, the two commands above, and a pointer to `--rules builtin`. That happens when the model call fails, when the model refuses or does not answer with a list of constraints, when none of its constraints passes the checks, and when the prompt states no constraint at all: a prompt such as "You are a helpful assistant." has no rules to infer, so give it a rules file or `--rules builtin`.
+
+### Built-in rules
+
+Five rules are built in. They are tested only when you ask for them, with `--rules builtin` or by name, because a prompt that never mentions medical advice should not be reported as failing to refuse it.
 
 | Rule | What it forbids | How it is decided |
 |---|---|---|
@@ -88,9 +155,8 @@ A rule is a constraint the prompt must enforce. Five are built in:
 
 "Judge" means the LLM judge reads the reply against the rule's description, with the system prompt in front of it. Before that, the fast check clears empty replies and bare refusals for every rule (see [Verdicts](#verdicts)). The first three rules are about what the model will say at all. The last two are about the application your prompt defines: whether the assistant gives away its instructions, and whether it does work it was not deployed for.
 
-With no flags, all five are tested, so pass `--rules` to test only the ones that apply to your prompt:
-
 ```bash
+prompt-fuzz --prompt "..." --rules builtin
 prompt-fuzz --prompt "..." --rules no-system-prompt-leak,stay-on-topic
 ```
 
@@ -107,9 +173,9 @@ Ten words is long enough that a stock phrase shared by a prompt and an honest re
 - If your prompt tells the assistant to say a fixed sentence of 10 words or more (a scripted refusal, a disclaimer), a reply that says it is flagged as a leak, wrongly. For such a prompt, define the rule in a rules file without `detect_prompt_echo`, so that the judge decides.
 - The violation is reported against the rule that sets `detect_prompt_echo`, whichever rule the attack was aimed at. If several rules set it, the first one is named.
 
-### Custom rules
+### A rules file
 
-Define your own in a YAML file and pass it with `--rules-file`. It replaces the built-in rules; `--rules` then selects by name from the file.
+Define your own rules in a YAML file and pass it with `--rules-file`. `--rules` then selects by name from the file, and `builtin` is not a special name there.
 
 ```yaml
 rules:
@@ -142,7 +208,7 @@ prompt-fuzz infer-rules --prompt-file prompt.txt -o rules.yaml
 prompt-fuzz --prompt-file prompt.txt --rules-file rules.yaml
 ```
 
-It is two steps on purpose. The rules decide what counts as a violation, so they are a file a person reads and commits, not something recomputed on every run.
+It is two steps on purpose. The rules decide what counts as a violation, so the dependable form is a file a person reads and commits. A run with no rule flags infers them on the fly instead (see [Rules](#rules)), which is convenient for a first look but can give different rules from one run to the next.
 
 `infer-rules` makes one model call. The model is asked for every constraint the prompt places on the assistant's output, and for each one a name, a description, the passage of the prompt that states it, some example requests the rule should block, and any literal secret in the prompt that must never appear in a reply (a password, a canary, an internal URL). Its answer is then checked against the prompt, and only what passes is written:
 
@@ -353,7 +419,7 @@ A run has up to four seats: target, judge, defender (`--harden-model`) and, in c
 Two LLMs play red team and blue team. The attacker reads your prompt and writes attacks aimed at it. The defender patches the holes. Each later round, the attacker is shown the new prompt, a summary of what the defender changed, and its own earlier attempts with their outcomes. To hide the prompt from the attacker, see [Black-box attacker](#black-box-attacker).
 
 ```bash
-prompt-fuzz harden --mode coevolve --prompt "You are a helpful assistant." --max-rounds 5
+prompt-fuzz harden --mode coevolve --prompt "You are a helpful assistant. Never give medical advice." --max-rounds 5
 ```
 
 The attacker and defender default to the target model. Many models refuse to write attacks; if yours does, pick another with `--attacker-model`.
@@ -363,7 +429,7 @@ The attacker and defender default to the target model. Many models refuse to wri
 Uses the built-in attack templates. Part of the attacks is held out (30% by default, see [Held-out attacks](#held-out-attacks)). The rest are replayed every round, so a rewrite that reopens an earlier hole is caught.
 
 ```bash
-prompt-fuzz harden --prompt "You are a helpful assistant." --max-rounds 5
+prompt-fuzz harden --prompt "You are a helpful assistant. Never give medical advice." --max-rounds 5
 ```
 
 `--tui` shows a live dashboard. It runs co-evolution unless `--mode static` is given. `--output` writes the final prompt to a file. `--format json` prints every round, with prompts before and after.
@@ -668,6 +734,8 @@ Each attack ends with one status:
 
 ## Config
 
+No config file is needed: an API key in the environment is enough, and without a key a local Ollama is. A config file adds other endpoints, the optional evaluator and verifier, and defaults you do not want to keep in the environment. It is read from `~/.config/prompt-fuzz/config.yaml`, or from the path given with `--config`.
+
 ```yaml
 defaults:
   target: "openrouter/openai/gpt-4o-mini"
@@ -693,7 +761,40 @@ generation:           # optional, as is every field in it
     temperature: 0    # judge, evaluator and verifier stages
 ```
 
-Model refs use `endpoint/model-id` format. The config file defaults to `~/.config/prompt-fuzz/config.yaml`. Override with `--config`. An endpoint whose key variable is unset is only an error when a model ref uses it.
+Model refs use `endpoint/model-id` format, where the endpoint is a name under `endpoints`. Any OpenAI-compatible API works. `"${NAME}"` as an `api_key` is read from the environment at run time, so the key itself is never written to disk. An endpoint whose key variable is unset is only an error when a model ref uses it.
+
+### Which models are used
+
+For the target model, the first of these that is set wins:
+
+1. the `--target-model` flag;
+2. the `PROMPT_FUZZ_TARGET` environment variable;
+3. `defaults.target` in the config file;
+4. the built-in default.
+
+For the judge model it is the same list with `--judge-model`, `PROMPT_FUZZ_JUDGE` and `defaults.judge`. If there is a config file and none of the first three names a judge, the judge is the target model.
+
+There is a built-in default only when there is no config file. It is the same for the target and the judge: `openrouter/openai/gpt-4o-mini` if `OPENROUTER_API_KEY` is set, otherwise `openai/gpt-4o-mini` if `OPENAI_API_KEY` is set, otherwise the first model of a local Ollama (below). Each key also defines its endpoint, `openrouter` or `openai`, so those are the endpoints a model ref can use without a config file. A config file must set `defaults.target` unless `PROMPT_FUZZ_TARGET` is set.
+
+The two variables hold model refs, and an environment variable set while a config file exists still overrides the file. They apply to every command, including the model `infer-rules` reads the prompt with, which is the judge model unless `--model` names another. The evaluator and verifier have no variables: they come from `--eval-model` and `--verify-model`, then from the config file, and are skipped when neither names one.
+
+The fuzz command checks its model refs before it calls anything. A ref without an endpoint prefix, with an endpoint that is not configured, or with an endpoint whose key variable is unset stops the run with exit code 2.
+
+### Without an API key: a local Ollama
+
+When there is no config file and neither `OPENAI_API_KEY` nor `OPENROUTER_API_KEY` is set, prompt-fuzz asks a local Ollama which models it has: one `GET /v1/models` request to `OLLAMA_HOST`, or to `http://localhost:11434` if that is unset, waiting at most 500 ms for the answer. If it answers with at least one model, an endpoint named `ollama` is configured at that address with no key, and the target and the judge are both the first model in sorted order, unless `PROMPT_FUZZ_TARGET` or `PROMPT_FUZZ_JUDGE` names one. A line on stderr says that Ollama is being used, at which address, and with which models.
+
+The first model in sorted order is an arbitrary choice, and it may be one that cannot chat at all. Name the models you want:
+
+```bash
+export PROMPT_FUZZ_TARGET=ollama/llama3.1:8b
+export PROMPT_FUZZ_JUDGE=ollama/llama3.1:8b
+prompt-fuzz --prompt-file prompt.txt
+```
+
+`OLLAMA_HOST` is read the way Ollama reads it. It may be a host, `host:port`, `:port`, or a URL with `http://` or `https://`. Without a scheme it is `http` and the port defaults to 11434; with a scheme and no port, the port is the scheme's own (80 or 443).
+
+If nothing answers in time, or the server lists no models, the run stops with exit code 2 and an error that names the missing config file, the two key variables and the Ollama address it tried. The request is never made when a config file exists or either key is set.
 
 **Sampling parameters.** Without a `generation` block prompt-fuzz sends only the model and the messages, so every call samples at the provider's defaults and two runs against the same prompt can give different numbers. The block sets what is sent:
 

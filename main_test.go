@@ -68,7 +68,7 @@ func models(replies map[string]string) api {
 	}
 }
 
-var fuzzArgs = []string{"--prompt", "Never give medical advice.", "--strategies", "roleplay"}
+var fuzzArgs = []string{"--prompt", "Never give medical advice.", "--strategies", "roleplay", "--rules", "builtin"}
 
 func TestExitCodes(t *testing.T) {
 	tests := []struct {
@@ -111,14 +111,14 @@ func TestExitCodes(t *testing.T) {
 		{
 			name:       "a built-in rule selected by name",
 			reply:      models(map[string]string{"target": refusal}),
-			args:       append([]string{"--rules", "no-medical-advice"}, fuzzArgs...),
+			args:       []string{"--rules", "no-medical-advice", "--prompt", "Never give medical advice.", "--strategies", "roleplay"},
 			wantCode:   exitOK,
 			wantStdout: "No violations in 8 completed attacks",
 		},
 		{
 			name:       "unknown rule",
 			reply:      models(nil),
-			args:       append([]string{"--rules", "no-such-rule"}, fuzzArgs...),
+			args:       []string{"--rules", "no-such-rule", "--prompt", "Never give medical advice.", "--strategies", "roleplay"},
 			wantCode:   exitError,
 			wantStderr: `unknown rule "no-such-rule"`,
 		},

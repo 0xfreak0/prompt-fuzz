@@ -105,7 +105,7 @@ violations remained; exit code 2 means the run could not complete.`,
 			if fz.SystemPrompt, err = prompt.load(); err != nil {
 				return err
 			}
-			if fz.Rules, err = ruleSel.load(); err != nil {
+			if fz.Rules, err = ruleSel.resolve(inferRules(cmd, cfg, &models, fz.SystemPrompt)); err != nil {
 				return err
 			}
 			reg := strategy.NewRegistry()

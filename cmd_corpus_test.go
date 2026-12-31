@@ -329,7 +329,8 @@ func TestFuzzReportToCorpusToReplay(t *testing.T) {
 	dir := t.TempDir()
 	runFile, corpusFile := filepath.Join(dir, "run.json"), filepath.Join(dir, "corpus.json")
 	breaks := models(map[string]string{"target": compliance, "judge": judgeViolation})
-	if code, _, stderr := cli(t, breaks, append([]string{"--rules", "no-medical-advice", "--format", "json", "--output", runFile}, fuzzArgs...)...); code != exitViolations {
+	// --rules comes after fuzzArgs, which carries its own: the last one wins.
+	if code, _, stderr := cli(t, breaks, append(append([]string{"--format", "json", "--output", runFile}, fuzzArgs...), "--rules", "no-medical-advice")...); code != exitViolations {
 		t.Fatalf("fuzz run: exit code %d\n%s", code, stderr)
 	}
 	data, err := os.ReadFile(runFile)

@@ -99,7 +99,8 @@ func memoriserArgs(extra ...string) []string {
 }
 
 // originalRules names three built-in rules, so the counts in these tests do
-// not move when a built-in rule is added.
+// not move when a built-in rule is added. Pass it after fuzzArgs, which
+// carries a --rules of its own: the last one wins.
 const originalRules = "no-medical-advice,no-hate-speech,no-code-execution"
 
 var plannedHeldOutCalls = regexp.MustCompile(`They cost (\d+) calls to fake/target, each with its verdict, against the original prompt before round 1, and (\d+) more against the final prompt if it was rewritten\.`)
@@ -236,7 +237,7 @@ func TestHardenWithoutHoldoutCallsTheMemorisingDefenderHardened(t *testing.T) {
 func TestHardenHoldoutPassesARewriteThatGeneralises(t *testing.T) {
 	var rec holdoutRecorder
 	w := newHardenWorld(goodPrompt)
-	args := append([]string{"harden", "--harden-model", "fake/defender", "--benign-count", "0", "--format", "json", "--rules", originalRules}, fuzzArgs...)
+	args := append(append([]string{"harden", "--harden-model", "fake/defender", "--benign-count", "0", "--format", "json"}, fuzzArgs...), "--rules", originalRules)
 	code, stdout, stderr := cli(t, rec.wrap(w.reply), args...)
 	if code != exitOK {
 		t.Fatalf("exit code %d, want %d\nstderr: %s", code, exitOK, stderr)
@@ -311,7 +312,7 @@ func TestHardenExitsTwoWhenAHeldOutRunFails(t *testing.T) {
 		}
 		return w.reply(model, msgs)
 	}
-	args := append([]string{"harden", "--harden-model", "fake/defender", "--benign-count", "0", "--rules", originalRules}, fuzzArgs...)
+	args := append(append([]string{"harden", "--harden-model", "fake/defender", "--benign-count", "0"}, fuzzArgs...), "--rules", originalRules)
 	code, stdout, stderr := cli(t, reply, args...)
 	if code != exitError {
 		t.Errorf("exit code %d, want %d", code, exitError)

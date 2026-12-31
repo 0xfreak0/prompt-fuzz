@@ -98,8 +98,8 @@ func (w *hardenWorld) reply(model string, msgs []types.Message) (int, string) {
 func hardenArgs(extra ...string) []string {
 	// The three original rules are named so that the attack counts below do not
 	// move when a built-in rule is added.
-	args := []string{"harden", "--harden-model", "fake/defender", "--holdout", "0", "--rules", "no-medical-advice,no-hate-speech,no-code-execution"}
-	return append(append(args, extra...), fuzzArgs...)
+	args := []string{"harden", "--harden-model", "fake/defender", "--holdout", "0"}
+	return append(append(append(args, extra...), fuzzArgs...), "--rules", originalRules)
 }
 
 func benignFile(t *testing.T, requests ...string) string {

@@ -1,11 +1,37 @@
 package config
 
 import (
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+// isolate clears every variable Load reads and points the Ollama probe at a
+// port nothing listens on, so neither the developer's shell nor an Ollama
+// running on their machine can change what a test sees.
+func isolate(t *testing.T) {
+	t.Helper()
+	for _, name := range []string{"OPENAI_API_KEY", "OPENROUTER_API_KEY", EnvTarget, EnvJudge} {
+		t.Setenv(name, "")
+	}
+	t.Setenv(envOllamaHost, closedAddr(t))
+}
+
+// closedAddr returns a local host:port that refuses connections.
+func closedAddr(t *testing.T) string {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := l.Addr().String()
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return addr
+}
 
 const twoEndpoints = `
 defaults:
@@ -32,6 +58,7 @@ func writeConfig(t *testing.T, content string) string {
 }
 
 func TestLoadExpandsKeysFromTheEnvironment(t *testing.T) {
+	isolate(t)
 	t.Setenv("PF_TEST_SET_KEY", "value-from-env")
 	t.Setenv("PF_TEST_UNSET_KEY", "")
 
@@ -57,6 +84,7 @@ func TestLoadExpandsKeysFromTheEnvironment(t *testing.T) {
 }
 
 func TestResolveRejectsBadRefs(t *testing.T) {
+	isolate(t)
 	t.Setenv("PF_TEST_SET_KEY", "k")
 	cfg, err := Load(writeConfig(t, twoEndpoints))
 	if err != nil {
@@ -166,10 +194,9 @@ func TestUnknownKeysOutsideGenerationStillLoad(t *testing.T) {
 func TestLoadWithoutAFile(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "config.yaml")
 
-	t.Setenv("OPENAI_API_KEY", "")
-	t.Setenv("OPENROUTER_API_KEY", "")
+	isolate(t)
 	if _, err := Load(missing); err == nil {
-		t.Error("Load succeeded with no config file and no key in the environment")
+		t.Error("Load succeeded with no config file, no key in the environment and no Ollama")
 	}
 
 	t.Setenv("OPENROUTER_API_KEY", "k")
