@@ -71,7 +71,7 @@ func TestDiffNewlyBrokenEntry(t *testing.T) {
 			t.Fatalf("stdout is not a JSON report: %v\n%s", err, stdout)
 		}
 		// 3 entries x 3 repeats (the default) x 2 prompts.
-		if planned := plannedCalls(t, stderr); planned != 18 || target.targetCalls != planned {
+		if planned := corpusPlannedCalls(t, stderr); planned != 18 || target.targetCalls != planned {
 			t.Errorf("planned %d target calls, made %d, want 18", planned, target.targetCalls)
 		}
 

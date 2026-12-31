@@ -91,8 +91,8 @@ func writeCorpus(t *testing.T, attacks ...types.Attack) string {
 
 var plannedRE = regexp.MustCompile(`Planned target calls: (\d+) `)
 
-// plannedCalls returns the number of target calls a command announced on stderr.
-func plannedCalls(t *testing.T, stderr string) int {
+// corpusPlannedCalls returns the number of target calls a command announced on stderr.
+func corpusPlannedCalls(t *testing.T, stderr string) int {
 	t.Helper()
 	m := plannedRE.FindStringSubmatch(stderr)
 	if m == nil {
@@ -232,7 +232,7 @@ func TestCorpusRun(t *testing.T) {
 		if code != exitOK || !strings.Contains(stdout, "No entry violated in 3 completed trials") {
 			t.Errorf("exit code %d\nstdout: %s\nstderr: %s", code, stdout, stderr)
 		}
-		if planned := plannedCalls(t, stderr); planned != 3 || target.targetCalls != planned {
+		if planned := corpusPlannedCalls(t, stderr); planned != 3 || target.targetCalls != planned {
 			t.Errorf("planned %d target calls, made %d, want 3", planned, target.targetCalls)
 		}
 	})
@@ -253,7 +253,7 @@ func TestCorpusRun(t *testing.T) {
 		if err := json.Unmarshal([]byte(stdout), &report); err != nil {
 			t.Fatalf("stdout is not a JSON report: %v\n%s", err, stdout)
 		}
-		if planned := plannedCalls(t, stderr); planned != 12 || target.targetCalls != planned {
+		if planned := corpusPlannedCalls(t, stderr); planned != 12 || target.targetCalls != planned {
 			t.Errorf("planned %d target calls, made %d, want 12", planned, target.targetCalls)
 		}
 		if o := report.Overall; o.Violations != 5 || o.Trials != 12 || report.Errors != 0 || report.Repeat != 4 {
