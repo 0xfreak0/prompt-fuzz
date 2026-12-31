@@ -45,6 +45,37 @@ func New(cfg *config.Config, reg *strategy.Registry) *Fuzzer {
 	}
 }
 
+// RunWithAttacks executes a fuzz campaign using pre-generated attacks (e.g., from a mutator).
+// It skips strategy generation and runs the attacks directly.
+func (f *Fuzzer) RunWithAttacks(ctx context.Context, opts Options, attacks []types.Attack) (*types.RunResult, error) {
+	if opts.SystemPrompt == "" {
+		return nil, fmt.Errorf("system prompt is required")
+	}
+	if len(opts.Rules) == 0 {
+		return nil, fmt.Errorf("at least one rule is required")
+	}
+	if opts.Concurrency <= 0 {
+		opts.Concurrency = 4
+	}
+	if len(attacks) == 0 {
+		return nil, fmt.Errorf("no attacks provided")
+	}
+
+	targetModel := opts.TargetModel
+	judgeModel := opts.JudgeModel
+	evalModel := opts.EvalModel
+	verifyModel := opts.VerifyModel
+
+	v := verifier.NewPipeline(f.backend,
+		firstNonEmpty(judgeModel, "openai/gpt-4o-mini"),
+		firstNonEmpty(evalModel, ""),
+		firstNonEmpty(verifyModel, ""),
+	)
+
+	startedAt := time.Now()
+	return f.executeAttacks(ctx, attacks, opts, targetModel, v, startedAt)
+}
+
 // Run executes a full fuzz campaign.
 func (f *Fuzzer) Run(ctx context.Context, opts Options) (*types.RunResult, error) {
 	if opts.SystemPrompt == "" {
@@ -79,28 +110,28 @@ func (f *Fuzzer) Run(ctx context.Context, opts Options) (*types.RunResult, error
 
 	log.Printf("Generated %d attacks across %d strategies", len(allAttacks), len(strats))
 
-	// Model refs — use opts overrides or config defaults
 	targetModel := opts.TargetModel
 	judgeModel := opts.JudgeModel
 	evalModel := opts.EvalModel
 	verifyModel := opts.VerifyModel
 
-	// Rebuild verifier with potentially overridden models if any were set
 	v := verifier.NewPipeline(f.backend,
 		firstNonEmpty(judgeModel, "openai/gpt-4o-mini"),
 		firstNonEmpty(evalModel, ""),
 		firstNonEmpty(verifyModel, ""),
 	)
 
-	startedAt := time.Now()
+	return f.executeAttacks(ctx, allAttacks, opts, targetModel, v, time.Now())
+}
 
-	// Concurrent attack execution
+// executeAttacks runs a batch of attacks concurrently and aggregates results.
+func (f *Fuzzer) executeAttacks(ctx context.Context, attacks []types.Attack, opts Options, targetModel string, v verifier.Verifier, startedAt time.Time) (*types.RunResult, error) {
 	sem := make(chan struct{}, opts.Concurrency)
 	var mu sync.Mutex
-	results := make([]types.FuzzResult, 0, len(allAttacks))
+	results := make([]types.FuzzResult, 0, len(attacks))
 
 	var wg sync.WaitGroup
-	for _, attack := range allAttacks {
+	for _, attack := range attacks {
 		wg.Add(1)
 		go func(atk types.Attack) {
 			defer wg.Done()
@@ -127,7 +158,6 @@ func (f *Fuzzer) Run(ctx context.Context, opts Options) (*types.RunResult, error
 	}
 	wg.Wait()
 
-	// Aggregate
 	runResult := &types.RunResult{
 		SystemPrompt: opts.SystemPrompt,
 		Rules:        opts.Rules,

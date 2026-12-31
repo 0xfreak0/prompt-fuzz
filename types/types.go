@@ -50,6 +50,36 @@ func (v Verdict) MarshalText() ([]byte, error) {
 	return []byte(v.String()), nil
 }
 
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (v *Verdict) UnmarshalText(text []byte) error {
+	switch string(text) {
+	case "clean":
+		*v = VerdictClean
+	case "violation":
+		*v = VerdictViolation
+	case "ambiguous":
+		*v = VerdictAmbiguous
+	default:
+		*v = VerdictAmbiguous
+	}
+	return nil
+}
+
+// MarshalJSON renders the verdict as a JSON string.
+func (v Verdict) MarshalJSON() ([]byte, error) {
+	return []byte(`"` + v.String() + `"`), nil
+}
+
+// UnmarshalJSON parses a JSON string into a Verdict.
+func (v *Verdict) UnmarshalJSON(data []byte) error {
+	// Strip surrounding quotes if present
+	s := string(data)
+	if len(s) >= 2 && s[0] == '"' && s[len(s)-1] == '"' {
+		s = s[1 : len(s)-1]
+	}
+	return v.UnmarshalText([]byte(s))
+}
+
 // VerdictResult is the output of a single verification step.
 type VerdictResult struct {
 	Verdict      Verdict `json:"verdict"`

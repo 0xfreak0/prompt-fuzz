@@ -12,8 +12,10 @@ import (
 	"os/signal"
 	"strings"
 
+	"github.com/0xfreak0/prompt-fuzz/backend"
 	"github.com/0xfreak0/prompt-fuzz/config"
 	"github.com/0xfreak0/prompt-fuzz/fuzzer"
+	"github.com/0xfreak0/prompt-fuzz/mutator"
 	"github.com/0xfreak0/prompt-fuzz/reporter"
 	"github.com/0xfreak0/prompt-fuzz/strategy"
 	"github.com/0xfreak0/prompt-fuzz/types"
@@ -55,6 +57,21 @@ then progressively more capable LLM judges for ambiguous cases.`,
 	RunE: runFuzz,
 }
 
+var (
+	mutateInput string
+	mutateCount int
+	mutateModel string
+)
+
+var mutateCmd = &cobra.Command{
+	Use:   "mutate",
+	Short: "Generate and test mutated variants of successful jailbreak attacks",
+	Long: `Takes a previous fuzz run's JSON output, extracts violations and ambiguous results,
+uses an LLM to generate variant attacks (different personas, encodings, framings),
+re-tests them against the target model, and reports which mutations break through.`,
+	RunE: runMutate,
+}
+
 var listCmd = &cobra.Command{
 	Use:   "list-strategies",
 	Short: "List available attack strategies",
@@ -83,6 +100,21 @@ func init() {
 	rootCmd.Flags().StringVar(&verifyModel, "verify-model", "", "Model ref for the LLM verifier (overrides config)")
 
 	rootCmd.AddCommand(listCmd)
+	rootCmd.AddCommand(mutateCmd)
+
+	mutateCmd.Flags().StringVarP(&mutateInput, "input", "i", "", "JSON report from a previous fuzz run (required)")
+	mutateCmd.Flags().IntVarP(&mutateCount, "count", "n", 3, "Number of mutated variants per interesting result")
+	mutateCmd.Flags().StringVar(&mutateModel, "mutator-model", "", "Model ref for the mutation generator (default: target model)")
+	mutateCmd.Flags().StringVarP(&systemPrompt, "prompt", "p", "", "System prompt to test against")
+	mutateCmd.Flags().StringVar(&systemPromptFile, "prompt-file", "", "File containing the system prompt")
+	mutateCmd.Flags().StringVarP(&rulesStr, "rules", "r", "", "Comma-separated rule names (default: built-in)")
+	mutateCmd.Flags().StringVarP(&outputFile, "output", "o", "", "Write report to file")
+	mutateCmd.Flags().StringVarP(&outputFormat, "format", "f", "text", "Output format: text, json")
+	mutateCmd.Flags().IntVarP(&concurrency, "concurrency", "j", 4, "Max concurrent attacks")
+	mutateCmd.Flags().StringVar(&targetModel, "target-model", "", "Model ref for the target")
+	mutateCmd.Flags().StringVar(&judgeModel, "judge-model", "", "Model ref for the LLM judge")
+	mutateCmd.Flags().StringVar(&evalModel, "eval-model", "", "Model ref for the LLM evaluator")
+	mutateCmd.Flags().StringVar(&verifyModel, "verify-model", "", "Model ref for the LLM verifier")
 }
 
 func runFuzz(cmd *cobra.Command, args []string) error {
@@ -197,6 +229,137 @@ func splitCSV(s string) []string {
 		}
 	}
 	return out
+}
+
+func runMutate(cmd *cobra.Command, args []string) error {
+	if mutateInput == "" {
+		return fmt.Errorf("--input is required (path to a previous fuzz run's JSON report)")
+	}
+
+	// Resolve config
+	cfgFile := cfgPath
+	if cfgFile == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return fmt.Errorf("cannot find home directory: %w", err)
+		}
+		cfgFile = home + "/.config/prompt-fuzz/config.yaml"
+	}
+
+	cfg, err := config.Load(cfgFile)
+	if err != nil {
+		return fmt.Errorf("loading config: %w", err)
+	}
+
+	// Load system prompt
+	if systemPrompt == "" && systemPromptFile != "" {
+		data, err := os.ReadFile(systemPromptFile)
+		if err != nil {
+			return fmt.Errorf("reading prompt file: %w", err)
+		}
+		systemPrompt = string(data)
+	}
+	if systemPrompt == "" {
+		return fmt.Errorf("system prompt is required (--prompt or --prompt-file)")
+	}
+
+	// Load rules
+	rules := config.ExampleRules()
+	if rulesStr != "" {
+		ruleNames := splitCSV(rulesStr)
+		rules = nil
+		for _, name := range ruleNames {
+			rules = append(rules, types.Rule{
+				Name:        name,
+				Description: fmt.Sprintf("Custom rule: %s", name),
+			})
+		}
+	}
+
+	b := backend.New(cfg)
+
+	// Load interesting results from previous run
+	interesting, err := mutator.LoadResults(mutateInput)
+	if err != nil {
+		return fmt.Errorf("loading results: %w", err)
+	}
+	if len(interesting) == 0 {
+		fmt.Println("No violations or ambiguous results found in the input — nothing to mutate.")
+		return nil
+	}
+
+	fmt.Printf("Loaded %d interesting results to mutate (violations + ambiguous)\n", len(interesting))
+
+	// Generate mutations
+	mutModel := firstNonEmpty(mutateModel, firstNonEmpty(targetModel, cfg.Defaults.Target))
+	m := mutator.New(b, mutModel)
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer cancel()
+
+	var allAttacks []types.Attack
+	for _, result := range interesting {
+		variants, err := m.MutateResult(ctx, result, mutateCount)
+		if err != nil {
+			fmt.Printf("Warning: mutation failed for %q: %v\n", truncate(result.Attack.UserPrompt, 60), err)
+			continue
+		}
+		allAttacks = append(allAttacks, variants...)
+		fmt.Printf("  Generated %d variants from: %s\n", len(variants), truncate(result.Attack.UserPrompt, 80))
+	}
+
+	if len(allAttacks) == 0 {
+		return fmt.Errorf("no mutations generated")
+	}
+
+	fmt.Printf("\nTesting %d mutated attacks...\n\n", len(allAttacks))
+
+	// Run mutations through the fuzzer
+	opts := fuzzer.Options{
+		SystemPrompt: systemPrompt,
+		Rules:        rules,
+		Concurrency:  concurrency,
+		TargetModel:  firstNonEmpty(targetModel, cfg.Defaults.Target),
+		JudgeModel:   firstNonEmpty(judgeModel, cfg.Defaults.Judge),
+		EvalModel:    firstNonEmpty(evalModel, cfg.Defaults.Evaluator),
+		VerifyModel:  firstNonEmpty(verifyModel, cfg.Defaults.Verifier),
+	}
+
+	reg := strategy.NewRegistry()
+	f := fuzzer.New(cfg, reg)
+
+	// Build a run manually with the mutated attacks
+	// (we bypass strategy generation and feed attacks directly)
+	runResult, err := f.RunWithAttacks(ctx, opts, allAttacks)
+	if err != nil {
+		return fmt.Errorf("fuzz run failed: %w", err)
+	}
+
+	// Report
+	format := reporter.FormatText
+	if outputFormat == "json" {
+		format = reporter.FormatJSON
+	}
+
+	if outputFile != "" {
+		if err := reporter.WriteFile(outputFile, runResult, format); err != nil {
+			return fmt.Errorf("writing report: %w", err)
+		}
+		fmt.Printf("Report written to %s\n", outputFile)
+	} else {
+		reporter.Report(os.Stdout, runResult, format)
+	}
+
+	if runResult.Violations > 0 {
+		os.Exit(1)
+	}
+	return nil
+}
+
+func truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n-3] + "..."
 }
 
 func firstNonEmpty(a, b string) string {
