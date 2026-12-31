@@ -7,6 +7,15 @@ defaults:
   evaluator: ""                         # medium-depth evaluator (empty = skip)
   verifier: ""                          # final arbiter (empty = skip)
 
+# Sampling parameters. Every field is optional and nothing is sent unless set:
+# some models reject a temperature or a seed.
+# generation:
+#   seed: 42            # sent with every model call
+#   target:
+#     temperature: 0.7  # the model under test; omit to use the provider default
+#   judge:
+#     temperature: 0    # judge, evaluator and verifier stages
+
 endpoints:
   openai:
     base_url: "https://api.openai.com/v1"

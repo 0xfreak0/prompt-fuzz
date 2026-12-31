@@ -176,9 +176,48 @@ endpoints:
     api_key: "${OPENAI_API_KEY}"
   ollama:
     base_url: "http://localhost:11434/v1"   # no api_key needed
+
+generation:           # optional, as is every field in it
+  seed: 42            # sent with every model call
+  target:
+    temperature: 0.7  # the model under test; omit to use the provider default
+  judge:
+    temperature: 0    # judge, evaluator and verifier stages
 ```
 
 Model refs use `endpoint/model-id` format. The config file defaults to `~/.config/prompt-fuzz/config.yaml`. Override with `--config`. An endpoint whose key variable is unset is only an error when a model ref uses it.
+
+**Sampling parameters.** Without a `generation` block prompt-fuzz sends only the model and the messages, so every call samples at the provider's defaults and two runs against the same prompt can give different numbers. The block sets what is sent:
+
+- `generation.seed` (an integer) is sent as `seed` with every model call: target, judging stages, attack generation, mutation and prompt rewriting.
+- `generation.target.temperature` is sent as `temperature` on the calls that put an attack to the model under test.
+- `generation.judge.temperature` is sent as `temperature` on judge, evaluator and verifier calls.
+
+A field that is not set is left out of the request; there is no implicit default, because some models reject a `temperature` or a `seed`. `temperature: 0` is a set value and is sent as `0`. Calls that are neither a target nor a judging call (attack generation, mutation, prompt rewriting) get the seed and no temperature. A temperature must be between 0 and 2, and any other key under `generation` is an error when the config loads, so a misspelt key cannot silently leave a run unseeded. A seed and a temperature of 0 make a run more repeatable, not identical: providers describe seeded sampling as best effort.
+
+**Tokens and cost.** The report of a fuzz run (`prompt-fuzz --prompt ...`) says what the run consumed, counted from each response's `usage` object:
+
+```
+Duration:      41.3s
+Tokens:        12,340 in / 4,210 out across 96 calls
+Cost:          $0.0421
+```
+
+The figures cover every model call of the run, attack generation included, and count only calls that returned a response: a failed call, and the failed attempts before a retry succeeded, report no usage. `in` is the sum of `usage.prompt_tokens` and `out` the sum of `usage.completion_tokens`. The cost is the sum of `usage.cost`, in US dollars, which OpenRouter includes in its responses and most other providers do not; prompt-fuzz does not ask for it or estimate it from a price list. A total is only printed when every call reported one, to four decimals, or to two significant digits when it is under a cent. Otherwise the line reads `Cost:          not reported by the provider for 40 of 96 calls`, and likewise the `Tokens:` line says when calls came back without a `usage` object.
+
+The JSON report has the same figures per model ref under `usage`. For a run that judged with a local model, whose 40 calls reported tokens and no cost:
+
+```json
+"usage": {
+  "models": [
+    {"model": "ollama/llama3", "calls": 40, "prompt_tokens": 9800, "completion_tokens": 610, "cost_usd": 0, "calls_without_cost": 40, "calls_without_usage": 0},
+    {"model": "openrouter/openai/gpt-4o-mini", "calls": 56, "prompt_tokens": 2540, "completion_tokens": 3600, "cost_usd": 0.0421, "calls_without_cost": 0, "calls_without_usage": 0}
+  ],
+  "total": {"calls": 96, "prompt_tokens": 12340, "completion_tokens": 4210, "cost_usd": 0.0421, "calls_without_cost": 40, "calls_without_usage": 0}
+}
+```
+
+`models` is sorted by model ref and `total` is its sum. `cost_usd` adds up the calls that reported a cost, so it is the full cost only where `calls_without_cost` is 0. `calls_without_usage` counts calls whose token counts are missing from the sums.
 
 Rate limits and server errors are retried with backoff, up to four attempts per call.
 

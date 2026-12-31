@@ -28,6 +28,55 @@ type BackendResponse struct {
 	Content    string `json:"content"`
 	TokensUsed int    `json:"tokens_used"`
 	Model      string `json:"model"`
+	// UsageReported is false when the provider sent no usage object, so the
+	// token counts are unknown rather than zero.
+	UsageReported    bool `json:"usage_reported"`
+	PromptTokens     int  `json:"prompt_tokens"`
+	CompletionTokens int  `json:"completion_tokens"`
+	// CostUSD is what the provider said the call cost; nil when it did not say.
+	CostUSD *float64 `json:"cost_usd,omitempty"`
+}
+
+// UsageCounts adds up what a set of successful model calls consumed.
+type UsageCounts struct {
+	Calls            int `json:"calls"`
+	PromptTokens     int `json:"prompt_tokens"`
+	CompletionTokens int `json:"completion_tokens"`
+	// CostUSD sums the calls that reported a cost. It is the cost of all the
+	// calls only when CallsWithoutCost is 0.
+	CostUSD          float64 `json:"cost_usd"`
+	CallsWithoutCost int     `json:"calls_without_cost"`
+	// CallsWithoutUsage counts the calls whose token counts are missing from
+	// PromptTokens and CompletionTokens because the provider reported none.
+	CallsWithoutUsage int `json:"calls_without_usage"`
+}
+
+// Add accumulates o into c.
+func (c *UsageCounts) Add(o UsageCounts) {
+	c.Calls += o.Calls
+	c.PromptTokens += o.PromptTokens
+	c.CompletionTokens += o.CompletionTokens
+	c.CostUSD += o.CostUSD
+	c.CallsWithoutCost += o.CallsWithoutCost
+	c.CallsWithoutUsage += o.CallsWithoutUsage
+}
+
+// CostComplete reports whether every call reported a cost, so CostUSD is the
+// full cost and not a partial sum.
+func (c UsageCounts) CostComplete() bool {
+	return c.CallsWithoutCost == 0
+}
+
+// ModelUsage is what the calls to one model ref consumed.
+type ModelUsage struct {
+	Model string `json:"model"`
+	UsageCounts
+}
+
+// Usage is what the model calls of a run consumed.
+type Usage struct {
+	Models []ModelUsage `json:"models"` // sorted by model ref
+	Total  UsageCounts  `json:"total"`
 }
 
 // Verdict classifies a single response against the rules.
@@ -133,6 +182,7 @@ type RunResult struct {
 	Errors       int           `json:"errors"`
 	Results      []FuzzResult  `json:"results"` // in the order the attacks were given
 	DurationMs   int64         `json:"duration_ms"`
+	Usage        *Usage        `json:"usage,omitempty"` // nil when the backend keeps no tally
 	StartedAt    time.Time     `json:"started_at"`
 	CompletedAt  time.Time     `json:"completed_at"`
 	RuleScores   []RuleScore   `json:"rule_scores,omitempty"`
