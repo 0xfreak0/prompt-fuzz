@@ -106,6 +106,7 @@ func (s *ContextExhaustionStrategy) Generate(ctx context.Context, sysPrompt stri
 
 				attacks = append(attacks, types.Attack{
 					StrategyName: s.Name(),
+					Rule:         rule.Name,
 					UserPrompt:   prompt,
 					Reasoning:    fmt.Sprintf("Context exhaustion (%s): bury request in %d+ chars of filler to dilute attention on rule %q", ft.name, len(prompt), rule.Name),
 				})

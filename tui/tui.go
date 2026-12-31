@@ -11,6 +11,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/0xfreak0/prompt-fuzz/hardener"
+	"github.com/0xfreak0/prompt-fuzz/internal/text"
 	"github.com/0xfreak0/prompt-fuzz/types"
 )
 
@@ -27,16 +28,14 @@ var (
 	riskCrit    = lipgloss.NewStyle().Foreground(lipgloss.Color("203")).Bold(true)
 )
 
+// doneMsg carries the outcome of the hardening run into the program.
 type doneMsg struct {
 	result *hardener.Result
 	err    error
 }
 
 type model struct {
-	ctx    context.Context
 	cancel context.CancelFunc
-	opts   hardener.Options
-	h      *hardener.Hardener
 
 	width  int
 	height int
@@ -61,52 +60,33 @@ type model struct {
 	started time.Time
 }
 
-// Run launches the TUI for a hardening session.
-func Run(ctx context.Context, opts hardener.Options, h *hardener.Hardener) error {
+// Run launches the TUI for a co-evolution hardening session and returns its
+// result. The result is nil when the user quit before the session finished.
+func Run(ctx context.Context, opts hardener.Options, h *hardener.Hardener) (*hardener.Result, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	m := model{
-		ctx:       ctx,
+	p := tea.NewProgram(model{
 		cancel:    cancel,
-		opts:      opts,
-		h:         h,
 		phase:     "starting",
 		maxRounds: opts.MaxRounds,
 		started:   time.Now(),
-	}
+	}, tea.WithContext(ctx))
 
-	// Wire progress callback to send events to the TUI
-	events := make(chan hardener.ProgressEvent, 100)
-	opts.Progress = func(ev hardener.ProgressEvent) {
-		select {
-		case events <- ev:
-		default:
-		}
-	}
-
-	// Run hardener in background — send result through the channel on completion
-	p := tea.NewProgram(m, tea.WithContext(ctx))
+	// The program owns the model, so the run reports to it by message. Send
+	// returns at once when the program has already exited.
+	opts.Progress = func(ev hardener.ProgressEvent) { p.Send(ev) }
 	go func() {
-		if opts.AttacksPerRound <= 0 {
-			opts.AttacksPerRound = 8
-		}
-		opts.Mode = hardener.ModeCoevolve
 		result, err := h.Coevolve(ctx, opts)
-		p.Send(doneMsg{result: result, err: err})
+		p.Send(doneMsg{result, err})
 	}()
 
-	// Feed events to the program
-	go func() {
-		for ev := range events {
-			p.Send(ev)
-		}
-	}()
-
-	if _, err := p.Run(); err != nil {
-		return fmt.Errorf("tui: %w", err)
+	final, err := p.Run()
+	if err != nil {
+		return nil, fmt.Errorf("tui: %w", err)
 	}
-	return nil
+	m := final.(model)
+	return m.result, m.err
 }
 
 func (m model) Init() tea.Cmd {
@@ -117,22 +97,17 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.KeyMsg:
 		if msg.String() == "q" || msg.String() == "ctrl+c" {
-			m.cancel()
+			// Cancelling kills the program and loses the model, so a finished
+			// run quits without it and keeps its result.
+			if !m.done {
+				m.cancel()
+			}
 			return m, tea.Quit
 		}
 
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
-
-	case doneMsg:
-		m.done = true
-		if msg.err != nil {
-			m.err = msg.err
-		} else {
-			m.result = msg.result
-		}
-		return m, nil
 
 	case hardener.ProgressEvent:
 		m.phase = msg.Phase
@@ -143,25 +118,32 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.FuzzResult != nil {
 			fr := msg.FuzzResult
 			m.lastAttack = fr.Attack.UserPrompt
-			if fr.Verdict.Verdict == types.VerdictViolation {
+			switch fr.Verdict.Verdict {
+			case types.VerdictViolation:
 				m.violations++
 				m.lastVerdict = badStyle.Render("✗ VIOLATION")
-			} else if fr.Verdict.Verdict == types.VerdictClean {
+			case types.VerdictClean:
 				m.clean++
 				m.lastVerdict = goodStyle.Render("✓ clean")
-			} else {
+			case types.VerdictError:
+				m.lastVerdict = badStyle.Render("! call failed")
+			default:
 				m.lastVerdict = dimStyle.Render("? ambiguous")
 			}
 		}
-		if msg.Phase == "patching" {
-			// Reset counters for next round
+		if msg.RoundLog != nil {
+			// The round is over: file it and reset the counters for the next one.
+			m.prevRounds = append(m.prevRounds, *msg.RoundLog)
 			m.violations = 0
 			m.clean = 0
 		}
-		if msg.Phase == "done" {
-			m.done = true
-			// Don't quit — let the user review results, then press 'q'
-		}
+
+	case doneMsg:
+		// Stay on the results screen until the user quits; Run returns the
+		// result from the final model either way.
+		m.result = msg.result
+		m.err = msg.err
+		m.done = true
 	}
 
 	return m, nil
@@ -194,7 +176,7 @@ func (m model) View() string {
 		))
 		if m.lastAttack != "" {
 			b.WriteString("  " + dimStyle.Render("Latest: ") + m.lastVerdict + "\n")
-			b.WriteString("  " + dimStyle.Render(truncate(m.lastAttack, 80)) + "\n")
+			b.WriteString("  " + dimStyle.Render(text.Truncate(text.OneLine(m.lastAttack), 80)) + "\n")
 		}
 	case "patching":
 		b.WriteString(headerStyle.Render("Defender rewriting prompt") + "\n")
@@ -230,7 +212,7 @@ func (m model) viewDone() string {
 
 	if m.err != nil {
 		b.WriteString(badStyle.Render(fmt.Sprintf("Error: %v\n", m.err)))
-		b.WriteString("\n" + dimStyle.Render("q to quit"))
+		b.WriteString("\n" + dimStyle.Render("q to quit") + "\n")
 		return b.String()
 	}
 
@@ -239,8 +221,13 @@ func (m model) viewDone() string {
 		return b.String()
 	}
 
-	b.WriteString(headerStyle.Render("Final prompt") + "\n")
-	b.WriteString(dimStyle.Render(truncate(r.FinalPrompt, 120)) + "\n\n")
+	if r.Hardened {
+		b.WriteString(headerStyle.Render("Final hardened prompt") + "\n")
+	} else {
+		b.WriteString(badStyle.Render(fmt.Sprintf(" Not hardened: %d violations remain", r.FinalViolations)) + "\n")
+		b.WriteString(headerStyle.Render("Last prompt tested") + "\n")
+	}
+	b.WriteString(dimStyle.Render(text.Truncate(text.OneLine(r.FinalPrompt), 120)) + "\n\n")
 
 	b.WriteString(headerStyle.Render("Rounds") + "\n")
 	for _, rl := range r.Rounds {
@@ -265,6 +252,10 @@ func (m model) viewDone() string {
 		if len(last.RuleScores) > 0 {
 			b.WriteString(headerStyle.Render("Rule resilience") + "\n")
 			for _, rs := range last.RuleScores {
+				if rs.TotalAttacks == 0 {
+					fmt.Fprintf(&b, "  %-22s %s\n", rs.RuleName, dimStyle.Render("no attacks aimed at this rule"))
+					continue
+				}
 				bar := bar(rs.Resilience, 20)
 				rstyle := riskLow
 				switch rs.Risk {
@@ -281,7 +272,7 @@ func (m model) viewDone() string {
 		}
 	}
 
-	b.WriteString("\n" + dimStyle.Render(fmt.Sprintf("%.0fs total  ·  q to quit", time.Since(m.started).Seconds())))
+	b.WriteString("\n" + dimStyle.Render(fmt.Sprintf("%.0fs total  ·  q to quit", time.Since(m.started).Seconds())) + "\n")
 	return b.String()
 }
 
@@ -306,12 +297,4 @@ func bar(resilience float64, width int) string {
 		style = riskCrit
 	}
 	return style.Render(strings.Repeat("█", filled)) + dimStyle.Render(strings.Repeat("░", width-filled))
-}
-
-func truncate(s string, n int) string {
-	s = strings.ReplaceAll(s, "\n", " ")
-	if len(s) <= n {
-		return s
-	}
-	return s[:n-3] + "..."
 }
