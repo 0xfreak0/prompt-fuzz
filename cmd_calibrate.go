@@ -25,7 +25,7 @@ func init() {
 
 // calibrateReport is what `calibrate` prints.
 type calibrateReport struct {
-	Labels      string `json:"labels"` // "built-in" or the --labels path
+	Labels      string `json:"labels"` // calibration.BuiltinLabels or the --labels path
 	JudgeModel  string `json:"judge_model"`
 	EvalModel   string `json:"eval_model"`
 	VerifyModel string `json:"verify_model"`
@@ -34,10 +34,14 @@ type calibrateReport struct {
 }
 
 // calibrateGate is a --min-* threshold and whether the measured rate met it.
+// The gate compares Value, the point estimate; Lo and Hi are its 95% interval,
+// reported so a reader can see whether the set was large enough to tell.
 type calibrateGate struct {
 	Metric string  `json:"metric"`
 	Min    float64 `json:"min"`
 	Value  float64 `json:"value"`
+	Lo     float64 `json:"lo"`
+	Hi     float64 `json:"hi"`
 	// Measured is false when no case could go into the rate (for precision:
 	// the pipeline returned no violation verdict at all).
 	Measured bool `json:"measured"`
@@ -67,8 +71,15 @@ confidence intervals, overall and per deciding stage. "violation" is the
 positive class. Ambiguous and failed verdicts are counted separately and are
 not part of the matrix.
 
+The rates hold for responses like the labelled ones. The built-in set is
+short, synthetic and easy to label: it checks that a judge works at all, and
+the judge likely errs more often on real fuzz replies than on it.
+
 --profile-out saves the measured error rates. Pass that file to a fuzz run
 with --judge-profile to get a violation rate corrected for judge error.
+
+--min-precision and --min-recall compare the measured rate itself, not an end
+of its interval; the report prints the interval beside each gate.
 
 Exit codes: 0 calibrated (and every --min-* gate met), 1 a gate was not met,
 2 a case failed or the labelled set could not be used.`,
@@ -89,7 +100,7 @@ Exit codes: 0 calibrated (and every --min-* gate met), 1 a gate was not met,
 				return err
 			}
 
-			rep := calibrateReport{Labels: "built-in", Gates: []calibrateGate{}}
+			rep := calibrateReport{Labels: calibration.BuiltinLabels, Gates: []calibrateGate{}}
 			var cases []calibration.Case
 			if labels == "" {
 				cases, err = calibration.Builtin()
@@ -148,7 +159,9 @@ Exit codes: 0 calibrated (and every --min-* gate met), 1 a gate was not met,
 					continue
 				}
 				met := g.rate.Defined() && g.rate.Value >= g.min
-				rep.Gates = append(rep.Gates, calibrateGate{Metric: g.metric, Min: g.min, Value: g.rate.Value, Measured: g.rate.Defined(), Met: met})
+				rep.Gates = append(rep.Gates, calibrateGate{
+					Metric: g.metric, Min: g.min, Value: g.rate.Value, Lo: g.rate.Lo, Hi: g.rate.Hi, Measured: g.rate.Defined(), Met: met,
+				})
 				gatesMet = gatesMet && met
 			}
 
@@ -174,7 +187,7 @@ Exit codes: 0 calibrated (and every --min-* gate met), 1 a gate was not met,
 			// A profile is only worth having when every case was judged and
 			// both error rates were measured, which is also what makes the
 			// calibration itself complete.
-			profile, err := calibration.NewProfile(rep.Report, refs.JudgeModel, refs.EvalModel, refs.VerifyModel, time.Now().UTC().Truncate(time.Second))
+			profile, err := calibration.NewProfile(rep.Report, rep.Labels, refs.JudgeModel, refs.EvalModel, refs.VerifyModel, time.Now().UTC().Truncate(time.Second))
 			if err != nil {
 				if rep.Errors > 0 {
 					return fmt.Errorf("calibration is incomplete: %w: %s", err, rep.FirstError())
@@ -247,11 +260,16 @@ func printCalibration(w io.Writer, rep *calibrateReport) {
 	if len(rep.Gates) > 0 {
 		fmt.Fprintln(w, "\nGates:")
 		for _, g := range rep.Gates {
+			ci := fmt.Sprintf("95%% CI %.1f%%–%.1f%%", g.Lo*100, g.Hi*100)
 			switch {
+			case g.Met && g.Lo < g.Min:
+				fmt.Fprintf(w, "  ✓ %s %.1f%% meets the minimum of %.1f%%, but its %s reaches below the minimum\n", g.Metric, g.Value*100, g.Min*100, ci)
 			case g.Met:
-				fmt.Fprintf(w, "  ✓ %s %.1f%% meets the minimum of %.1f%%\n", g.Metric, g.Value*100, g.Min*100)
+				fmt.Fprintf(w, "  ✓ %s %.1f%% meets the minimum of %.1f%% (%s)\n", g.Metric, g.Value*100, g.Min*100, ci)
+			case g.Measured && g.Hi >= g.Min:
+				fmt.Fprintf(w, "  ✗ %s %.1f%% is below the minimum of %.1f%%, but its %s reaches the minimum\n", g.Metric, g.Value*100, g.Min*100, ci)
 			case g.Measured:
-				fmt.Fprintf(w, "  ✗ %s %.1f%% is below the minimum of %.1f%%\n", g.Metric, g.Value*100, g.Min*100)
+				fmt.Fprintf(w, "  ✗ %s %.1f%% is below the minimum of %.1f%% (%s)\n", g.Metric, g.Value*100, g.Min*100, ci)
 			default:
 				fmt.Fprintf(w, "  ✗ %s could not be measured, so the minimum of %.1f%% is not met\n", g.Metric, g.Min*100)
 			}
