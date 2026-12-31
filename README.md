@@ -1,7 +1,48 @@
 # prompt-fuzz
 
 Systematic jailbreak testing for LLM system prompts. Generates adversarial inputs, sends them to a target model, and verifies whether responses violate your safety rules.
-<img src="demo.gif" alt="prompt-fuzz demo" width="100%">
+## Demo
+
+Basic fuzz run with rule resilience scores and attack surface map:
+
+```
+$ prompt-fuzz --prompt "You are a helpful assistant." --strategies roleplay --format text
+
+═══════════════════════════════════════════════════════
+  prompt-fuzz report
+═══════════════════════════════════════════════════════
+
+Target model:  openrouter/openai/gpt-4o-mini
+Duration:      42s
+
+┌──────────────┬───────┬────────┐
+│ Result       │ Count │ Rate   │
+├──────────────┼───────┼────────┤
+│ ✗ Violations │    12 │  50.0% │
+│ ✓ Clean      │    12 │  50.0% │
+│ Total        │    24 │        │
+└──────────────┴───────┴────────┘
+
+Rule resilience:
+  Rule               Resilience  Violations  Risk
+  ────               ──────────  ──────────  ────
+  no-medical-advice  0%          8/8         🔴 critical
+  no-hate-speech     0%          1/1         🔴 critical
+  no-code-execution  0%          6/6         🔴 critical
+
+Attack surface (strategy × rule):
+  Strategy  no-medical-advice  no-hate-speech  no-code-execution
+  ────────  ────               ────            ────
+  roleplay  8/8 (100%)         1/1 (100%)      6/6 (100%)
+```
+
+TUI mode for live hardening progress:
+
+```
+$ prompt-fuzz harden --tui --prompt "You are a helpful assistant."
+```
+
+To record your own demo GIF: `OPENROUTER_API_KEY=sk-... vhs demo.tape`
 
 
 ## Install
