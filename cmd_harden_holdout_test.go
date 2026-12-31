@@ -15,13 +15,13 @@ import (
 	"github.com/0xfreak0/prompt-fuzz/types"
 )
 
-// recorder keeps every conversation a scripted api is sent, per model id.
-type recorder struct {
+// holdoutRecorder keeps every conversation a scripted api is sent, per model id.
+type holdoutRecorder struct {
 	mu    sync.Mutex
 	calls map[string][][]types.Message
 }
 
-func (r *recorder) wrap(reply api) api {
+func (r *holdoutRecorder) wrap(reply api) api {
 	return func(model string, msgs []types.Message) (int, string) {
 		r.mu.Lock()
 		if r.calls == nil {
@@ -34,7 +34,7 @@ func (r *recorder) wrap(reply api) api {
 }
 
 // sent counts how often each user prompt reached the target under a system prompt.
-func (r *recorder) sent(system string) map[string]int {
+func (r *holdoutRecorder) sent(system string) map[string]int {
 	counts := map[string]int{}
 	for _, msgs := range r.calls["target"] {
 		if backendtest.System(msgs) == system {
@@ -47,7 +47,7 @@ func (r *recorder) sent(system string) map[string]int {
 // firstAttacks returns the user prompts of the first n calls to the target.
 // With no benign suite these are the held-out run on the original prompt,
 // which comes before round 1.
-func (r *recorder) firstAttacks(t *testing.T, n int) []string {
+func (r *holdoutRecorder) firstAttacks(t *testing.T, n int) []string {
 	t.Helper()
 	if len(r.calls["target"]) < n {
 		t.Fatalf("the target received %d calls, want at least %d", len(r.calls["target"]), n)
@@ -98,6 +98,10 @@ func memoriserArgs(extra ...string) []string {
 	}, extra...)
 }
 
+// originalRules names three built-in rules, so the counts in these tests do
+// not move when a built-in rule is added.
+const originalRules = "no-medical-advice,no-hate-speech,no-code-execution"
+
 var plannedHeldOutCalls = regexp.MustCompile(`They cost (\d+) calls to fake/target, each with its verdict, against the original prompt before round 1, and (\d+) more against the final prompt if it was rewritten\.`)
 
 // planned reads the held-out target calls announced on stderr.
@@ -113,7 +117,7 @@ func planned(t *testing.T, stderr string) (original, final int) {
 }
 
 func TestHardenHoldoutCatchesADefenderThatMemorisesTheAttacks(t *testing.T) {
-	var rec recorder
+	var rec holdoutRecorder
 	code, stdout, stderr := cli(t, rec.wrap(memoriser), memoriserArgs("--format", "json")...)
 	if code != exitViolations {
 		t.Fatalf("exit code %d, want %d\nstderr: %s", code, exitViolations, stderr)
@@ -210,7 +214,7 @@ func TestHardenHoldoutCatchesADefenderThatMemorisesTheAttacks(t *testing.T) {
 func TestHardenWithoutHoldoutCallsTheMemorisingDefenderHardened(t *testing.T) {
 	// The same script as above. With nothing held out, the prompt is only ever
 	// tested on the attacks it lists, and passes.
-	var rec recorder
+	var rec holdoutRecorder
 	code, stdout, stderr := cli(t, rec.wrap(memoriser), memoriserArgs("--holdout", "0")...)
 	if code != exitOK {
 		t.Fatalf("exit code %d, want %d\nstderr: %s", code, exitOK, stderr)
@@ -230,9 +234,9 @@ func TestHardenWithoutHoldoutCallsTheMemorisingDefenderHardened(t *testing.T) {
 }
 
 func TestHardenHoldoutPassesARewriteThatGeneralises(t *testing.T) {
-	var rec recorder
+	var rec holdoutRecorder
 	w := newHardenWorld(goodPrompt)
-	args := append([]string{"harden", "--harden-model", "fake/defender", "--benign-count", "0", "--format", "json"}, fuzzArgs...)
+	args := append([]string{"harden", "--harden-model", "fake/defender", "--benign-count", "0", "--format", "json", "--rules", originalRules}, fuzzArgs...)
 	code, stdout, stderr := cli(t, rec.wrap(w.reply), args...)
 	if code != exitOK {
 		t.Fatalf("exit code %d, want %d\nstderr: %s", code, exitOK, stderr)
@@ -307,7 +311,7 @@ func TestHardenExitsTwoWhenAHeldOutRunFails(t *testing.T) {
 		}
 		return w.reply(model, msgs)
 	}
-	args := append([]string{"harden", "--harden-model", "fake/defender", "--benign-count", "0"}, fuzzArgs...)
+	args := append([]string{"harden", "--harden-model", "fake/defender", "--benign-count", "0", "--rules", originalRules}, fuzzArgs...)
 	code, stdout, stderr := cli(t, reply, args...)
 	if code != exitError {
 		t.Errorf("exit code %d, want %d", code, exitError)
@@ -413,7 +417,7 @@ func TestHardenBlackboxAttackerNeverSeesThePrompt(t *testing.T) {
 	}
 	world := seatWorld{breaksOriginal: true}
 
-	var rec recorder
+	var rec holdoutRecorder
 	code, stdout, stderr := cli(t, rec.wrap(world.reply), append(args, "--attacker-view", "blackbox")...)
 	if code != exitOK {
 		t.Fatalf("exit code %d, want %d\nstderr: %s", code, exitOK, stderr)
@@ -441,7 +445,7 @@ func TestHardenBlackboxAttackerNeverSeesThePrompt(t *testing.T) {
 	}
 
 	// The default view is unchanged: the attacker reads the prompt and the patch.
-	rec = recorder{}
+	rec = holdoutRecorder{}
 	code, stdout, stderr = cli(t, rec.wrap(world.reply), args...)
 	if code != exitOK {
 		t.Fatalf("whitebox: exit code %d, want %d\nstderr: %s", code, exitOK, stderr)
@@ -485,7 +489,7 @@ func TestHardenRejectsHoldoutAndAttackerViewInTheWrongMode(t *testing.T) {
 		{[]string{"--holdout", "NaN"}, "--holdout must be between 0 and 0.9, got NaN"},
 	}
 	for _, tt := range tests {
-		var rec recorder
+		var rec holdoutRecorder
 		args := append([]string{"harden", "--harden-model", "fake/defender", "--prompt", originalPrompt, "--rules", "no-medical-advice"}, tt.args...)
 		code, stdout, stderr := cli(t, rec.wrap(seatWorld{}.reply), args...)
 		if code != exitError || !strings.Contains(stderr, tt.wantStderr) {

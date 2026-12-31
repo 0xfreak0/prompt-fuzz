@@ -167,7 +167,11 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.KeyMsg:
 		if msg.String() == "q" || msg.String() == "ctrl+c" {
-			m.cancel()
+			// Cancelling kills the program and loses the model, so a finished
+			// run quits without it and keeps its result.
+			if !m.done {
+				m.cancel()
+			}
 			return m, tea.Quit
 		}
 
@@ -205,10 +209,11 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case doneMsg:
+		// Stay on the results screen until the user quits; Run returns the
+		// result from the final model either way.
 		m.result = msg.result
 		m.err = msg.err
 		m.done = true
-		return m, tea.Quit
 	}
 
 	return m, nil
@@ -274,6 +279,7 @@ func (m model) viewDone() string {
 
 	if m.err != nil {
 		b.WriteString(badStyle.Render(fmt.Sprintf("Error: %v\n", m.err)))
+		b.WriteString("\n" + dimStyle.Render("q to quit") + "\n")
 		return b.String()
 	}
 
@@ -340,7 +346,7 @@ func (m model) viewDone() string {
 		}
 	}
 
-	b.WriteString("\n" + dimStyle.Render(fmt.Sprintf("%.0fs total", time.Since(m.started).Seconds())) + "\n")
+	b.WriteString("\n" + dimStyle.Render(fmt.Sprintf("%.0fs total  ·  q to quit", time.Since(m.started).Seconds())) + "\n")
 	return b.String()
 }
 
