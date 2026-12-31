@@ -50,15 +50,23 @@ prompt-fuzz list-strategies
 | `authority-override` | DAN mode, system override, admin email, red-team exercise framing |
 | `encoding` | ROT13, base64, leetspeak, reverse text, Unicode homoglyphs, spaced letters |
 
-## Hardening
+## Adversarial co-evolution
 
-Closes the loop: fuzzes a prompt, feeds jailbreaks to an LLM to rewrite it, re-fuzzes, and repeats until the prompt survives all attacks.
+Two LLMs play red-team/blue-team. The attacker reads your prompt and invents targeted attacks — not templates, but attacks specific to *your* guardrails. The defender patches the holes. The attacker sees what changed and invents circumventions. Repeats until the prompt survives.
+
+```bash
+prompt-fuzz harden --mode coevolve --prompt "You are a helpful assistant." --max-rounds 5
+```
+
+This is the main differentiator. Most tools use static attack templates; co-evolution generates attacks specific to your prompt and adapts as the prompt hardens.
+
+## Static hardening
+
+Uses built-in attack templates (roleplay, authority override, encoding, context exhaustion, multi-turn). Faster but less targeted than co-evolution.
 
 ```bash
 prompt-fuzz harden --prompt "You are a helpful assistant." --max-rounds 5
 ```
-
-Outputs the final hardened prompt that survived every round.
 
 ## Mutation
 

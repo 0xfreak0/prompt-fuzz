@@ -180,6 +180,7 @@ func (f *Fuzzer) executeAttacks(ctx context.Context, attacks []types.Attack, opt
 		}
 	}
 
+	runResult.ComputeScores()
 	return runResult, nil
 }
 

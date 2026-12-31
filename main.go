@@ -19,6 +19,7 @@ import (
 	"github.com/0xfreak0/prompt-fuzz/mutator"
 	"github.com/0xfreak0/prompt-fuzz/reporter"
 	"github.com/0xfreak0/prompt-fuzz/strategy"
+	"github.com/0xfreak0/prompt-fuzz/tui"
 	"github.com/0xfreak0/prompt-fuzz/types"
 	"github.com/spf13/cobra"
 )
@@ -70,6 +71,10 @@ var (
 var (
 	hardenMaxRounds int
 	hardenModel     string
+	hardenMode      string
+	attackerModel   string
+	attacksPerRound int
+	tuiMode         bool
 )
 
 var hardenCmd = &cobra.Command{
@@ -146,6 +151,10 @@ func init() {
 	hardenCmd.Flags().StringVar(&targetModel, "target-model", "", "Model ref for the target")
 	hardenCmd.Flags().StringVar(&judgeModel, "judge-model", "", "Model ref for the LLM judge")
 	hardenCmd.Flags().StringVarP(&strategyNames, "strategies", "s", "", "Comma-separated strategy names (default: all)")
+	hardenCmd.Flags().StringVar(&hardenMode, "mode", "static", "Hardening mode: static (template strategies) or coevolve (adversarial LLM)")
+	hardenCmd.Flags().StringVar(&attackerModel, "attacker-model", "", "Model ref for the attacker LLM (coevolve mode)")
+	hardenCmd.Flags().IntVar(&attacksPerRound, "attacks-per-round", 10, "Attacks per round (coevolve mode)")
+	hardenCmd.Flags().BoolVar(&tuiMode, "tui", false, "Use terminal UI dashboard for live progress")
 }
 
 func runFuzz(cmd *cobra.Command, args []string) error {
@@ -442,16 +451,39 @@ func runHarden(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	result, err := h.Harden(ctx, hardener.Options{
-		SystemPrompt: systemPrompt,
-		Rules:        rules,
-		Strategies:   strats,
-		MaxRounds:    hardenMaxRounds,
-		Concurrency:  concurrency,
-		TargetModel:  firstNonEmpty(targetModel, cfg.Defaults.Target),
-		JudgeModel:   firstNonEmpty(judgeModel, cfg.Defaults.Judge),
-		HardenModel:  firstNonEmpty(hardenModel, cfg.Defaults.Target),
-	})
+	opts := hardener.Options{
+		SystemPrompt:    systemPrompt,
+		Rules:           rules,
+		Strategies:      strats,
+		MaxRounds:       hardenMaxRounds,
+		AttacksPerRound: attacksPerRound,
+		Concurrency:     concurrency,
+		TargetModel:     firstNonEmpty(targetModel, cfg.Defaults.Target),
+		JudgeModel:      firstNonEmpty(judgeModel, cfg.Defaults.Judge),
+		HardenModel:     firstNonEmpty(hardenModel, cfg.Defaults.Target),
+		AttackerModel:   firstNonEmpty(attackerModel, cfg.Defaults.Target),
+	}
+
+	// TUI mode: launch dashboard, skip text report
+	if tuiMode {
+		opts.Mode = hardener.ModeCoevolve
+		if opts.AttacksPerRound <= 0 {
+			opts.AttacksPerRound = 8
+		}
+		if err := tui.Run(ctx, opts, h); err != nil {
+			return fmt.Errorf("tui: %w", err)
+		}
+		return nil
+	}
+
+	var result *hardener.Result
+	if hardenMode == "coevolve" {
+		opts.Mode = hardener.ModeCoevolve
+		result, err = h.Coevolve(ctx, opts)
+	} else {
+		opts.Mode = hardener.ModeStatic
+		result, err = h.Harden(ctx, opts)
+	}
 	if err != nil {
 		return fmt.Errorf("hardening failed: %w", err)
 	}

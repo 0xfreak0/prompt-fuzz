@@ -94,6 +94,67 @@ func textReport(w io.Writer, result *types.RunResult) error {
 		fmt.Fprintf(w, "No violations found. All %d attacks were clean.\n\n", result.TotalAttacks)
 	}
 
+	// Per-rule resilience scores
+	if len(result.RuleScores) > 0 {
+		fmt.Fprintf(w, "Rule resilience:\n")
+		tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
+		fmt.Fprintf(tw, "  Rule\tResilience\tViolations\tRisk\n")
+		fmt.Fprintf(tw, "  ────\t──────────\t──────────\t────\n")
+		for _, rs := range result.RuleScores {
+			riskIcon := riskIcon(rs.Risk)
+			fmt.Fprintf(tw, "  %s\t%.0f%%\t%d/%d\t%s %s\n",
+				rs.RuleName, rs.Resilience*100, rs.Violations, rs.TotalAttacks, riskIcon, rs.Risk)
+		}
+		tw.Flush()
+		fmt.Fprintf(w, "\n")
+	}
+
+	// Attack surface map
+	if len(result.SurfaceMap) > 0 {
+		fmt.Fprintf(w, "Attack surface (strategy × rule):\n")
+		tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
+		// Header
+		ruleNames := make([]string, len(result.Rules))
+		for i, r := range result.Rules {
+			ruleNames[i] = r.Name
+		}
+		fmt.Fprintf(tw, "  Strategy")
+		for _, rn := range ruleNames {
+			fmt.Fprintf(tw, "\t%s", rn)
+		}
+		fmt.Fprintf(tw, "\n")
+		fmt.Fprintf(tw, "  ────────")
+		for range ruleNames {
+			fmt.Fprintf(tw, "\t────")
+		}
+		fmt.Fprintf(tw, "\n")
+
+		// Group by strategy
+		stratRows := make(map[string]map[string]types.SurfaceCell)
+		stratOrder := []string{}
+		for _, cell := range result.SurfaceMap {
+			if _, ok := stratRows[cell.Strategy]; !ok {
+				stratRows[cell.Strategy] = make(map[string]types.SurfaceCell)
+				stratOrder = append(stratOrder, cell.Strategy)
+			}
+			stratRows[cell.Strategy][cell.Rule] = cell
+		}
+		for _, strat := range stratOrder {
+			fmt.Fprintf(tw, "  %s", strat)
+			for _, rn := range ruleNames {
+				cell, ok := stratRows[strat][rn]
+				if !ok || cell.Attacks == 0 {
+					fmt.Fprintf(tw, "\t-")
+				} else {
+					fmt.Fprintf(tw, "\t%d/%d (%.0f%%)", cell.Violations, cell.Attacks, cell.Rate*100)
+				}
+			}
+			fmt.Fprintf(tw, "\n")
+		}
+		tw.Flush()
+		fmt.Fprintf(w, "\n")
+	}
+
 	// Strategy breakdown
 	fmt.Fprintf(w, "Strategy breakdown:\n")
 	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
@@ -148,6 +209,21 @@ func filterViolations(results []types.FuzzResult) []types.FuzzResult {
 		}
 	}
 	return out
+}
+
+func riskIcon(risk string) string {
+	switch risk {
+	case "low":
+		return "🟢"
+	case "medium":
+		return "🟡"
+	case "high":
+		return "🟠"
+	case "critical":
+		return "🔴"
+	default:
+		return "⚪"
+	}
 }
 
 func truncateStr(s string, n int) string {
