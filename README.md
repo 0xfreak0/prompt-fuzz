@@ -166,7 +166,14 @@ Without a file, the defender model (`--harden-model`) is shown the prompt and wr
 **Testing a rewrite.** After a round with violations the defender's rewrite is a candidate. It is adopted only if both hold:
 
 - of the round's violating attacks, strictly fewer break the candidate than broke the current prompt;
-- its utility is at least `1 - --utility-budget` (default budget 0.10, so with 10 requests it may lose one).
+- its utility is at least `1 - --utility-budget`: of the S kept requests it may stop answering at most budget × S, rounded down. With the default budget 0.10 that is one request if 10 to 19 were kept and none if 9 or fewer were. With the default 10 generated requests, the smallest loss that rejects a candidate is therefore 2 requests when the original prompt answered all ten, and 1 when it answered nine or fewer.
+
+**What one trial shows.** Each kept benign request and each of the round's violating attacks is sent to a candidate once, the baseline is a single trial too, and the target does not answer the same way every time. Both checks are therefore coarse tripwires, not measurements:
+
+- Utility over 10 requests moves in steps of 0.10; 8 answered of 10 is consistent with anything from 0.49 to 0.94 (95% Wilson interval). The guard catches a rewrite that refuses broadly. It does not reliably catch a small loss: a rewrite that makes every request 20% less likely to be answered still passes about 4 times in 10 with all ten kept. In the other direction, a candidate that changes nothing is rejected whenever the target happens to refuse requests it usually answers, about 1 time in 5 if each is answered 95% of the time.
+- "Strictly fewer" compares one replay with attacks chosen because they broke the current prompt once. An attack that breaks through only some of the time often fails on the replay whatever the prompt says: if five attacks each break through 80% of the time, a candidate identical to the current prompt passes this check 2 times in 3, and 97% of the time at 50%. A pass is evidence that the rewrite blocks the attacks only when the violations were reproducible.
+
+So an adopted rewrite is a candidate to verify, and a rejected one is not proof the rewrite was worse. A larger `--benign-file` makes the utility check finer, since each request then weighs less and the budget allows a proportionate loss.
 
 A rejected candidate is sent back to the defender with the reason: the benign requests it now refuses, the attacks that still get through, or both (up to five of each). After `--patch-attempts` candidates (default 3) are rejected in one round the run stops. It is then not hardened, and the final prompt is the last one that was adopted, or the original if none was.
 
