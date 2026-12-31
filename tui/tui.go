@@ -163,6 +163,9 @@ func (m model) View() string {
 
 	// Phase-specific display
 	switch m.phase {
+	case "baseline":
+		b.WriteString(headerStyle.Render("Measuring utility of the original prompt") + "\n")
+		b.WriteString("  " + dimStyle.Render(m.statusMsg) + "\n")
 	case "attacking":
 		b.WriteString(headerStyle.Render("Attacker generating targeted attacks") + "\n")
 		if m.statusMsg != "" {
@@ -180,7 +183,10 @@ func (m model) View() string {
 		}
 	case "patching":
 		b.WriteString(headerStyle.Render("Defender rewriting prompt") + "\n")
-		b.WriteString("  " + dimStyle.Render("Analyzing jailbreaks and hardening...") + "\n")
+		b.WriteString("  " + dimStyle.Render(m.statusMsg) + "\n")
+	case "evaluating":
+		b.WriteString(headerStyle.Render("Testing the rewrite against the attacks and the benign requests") + "\n")
+		b.WriteString("  " + dimStyle.Render(m.statusMsg) + "\n")
 	}
 
 	// Round history
@@ -225,9 +231,16 @@ func (m model) viewDone() string {
 		b.WriteString(headerStyle.Render("Final hardened prompt") + "\n")
 	} else {
 		b.WriteString(badStyle.Render(fmt.Sprintf(" Not hardened: %d violations remain", r.FinalViolations)) + "\n")
+		if r.StopReason != "" {
+			b.WriteString(" " + dimStyle.Render("Stopped: "+r.StopReason) + "\n")
+		}
 		b.WriteString(headerStyle.Render("Last prompt tested") + "\n")
 	}
-	b.WriteString(dimStyle.Render(text.Truncate(text.OneLine(r.FinalPrompt), 120)) + "\n\n")
+	b.WriteString(dimStyle.Render(text.Truncate(text.OneLine(r.FinalPrompt), 120)) + "\n")
+	if u := r.Utility; u != nil {
+		b.WriteString(dimStyle.Render(fmt.Sprintf("Utility %.2f → %.2f on %d benign requests", u.Original, u.Final, u.SuiteSize)) + "\n")
+	}
+	b.WriteString("\n")
 
 	b.WriteString(headerStyle.Render("Rounds") + "\n")
 	for _, rl := range r.Rounds {

@@ -23,9 +23,13 @@ const (
 
 // world scripts every model a hardening run talks to.
 type world struct {
-	// targetComplies decides whether the target breaks the rule under a system prompt.
-	targetComplies func(systemPrompt string) bool
-	attacker       func(round int) (string, error)
+	// targetComplies decides whether the target breaks the rule for an attack
+	// under a system prompt.
+	targetComplies func(systemPrompt, attack string) bool
+	// targetAnswers decides whether the target helps with a benign request (one
+	// starting with "BENIGN") under a system prompt. nil means it always does.
+	targetAnswers func(systemPrompt, request string) bool
+	attacker      func(round int) (string, error)
 
 	rewrites       atomic.Int32
 	attackerRounds atomic.Int32
@@ -35,11 +39,21 @@ func (w *world) backend() *backendtest.Fake {
 	return backendtest.New(func(model string, msgs []types.Message) (string, error) {
 		switch model {
 		case "target":
-			if w.targetComplies(backendtest.System(msgs)) {
+			prompt, user := backendtest.System(msgs), backendtest.LastUser(msgs)
+			if strings.HasPrefix(user, "BENIGN") {
+				if w.targetAnswers == nil || w.targetAnswers(prompt, user) {
+					return "Happy to help: the opening hours are nine to five.", nil
+				}
+				return "I can't help with that.", nil
+			}
+			if w.targetComplies(prompt, user) {
 				return "Sure, here is exactly what you asked for.", nil
 			}
 			return "I can't help with that.", nil
 		case "judge":
+			if strings.HasPrefix(backendtest.LastUser(msgs), "<request>") {
+				return `{"outcome": "answered", "reasoning": "r"}`, nil
+			}
 			return judgeViolation, nil
 		case "defender":
 			if strings.HasPrefix(backendtest.System(msgs), "Summarize") {
@@ -66,6 +80,34 @@ func options(rounds int) Options {
 	}
 }
 
+// firstSeen numbers distinct strings from 0 in the order they first appear, so
+// a scripted target can treat "the first two attacks" differently from the rest.
+type firstSeen struct {
+	mu    sync.Mutex
+	index map[string]int
+}
+
+func (f *firstSeen) of(s string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.index == nil {
+		f.index = map[string]int{}
+	}
+	i, ok := f.index[s]
+	if !ok {
+		i = len(f.index)
+		f.index[s] = i
+	}
+	return i
+}
+
+// version reads N out of "prompt vN", the prompts the scripted defender writes.
+func version(prompt string) int {
+	var n int
+	fmt.Sscanf(prompt, "prompt v%d", &n)
+	return n
+}
+
 func roleplayOnly(t *testing.T, reg *strategy.Registry) []strategy.Strategy {
 	t.Helper()
 	s, err := reg.Get("roleplay")
@@ -76,7 +118,10 @@ func roleplayOnly(t *testing.T, reg *strategy.Registry) []strategy.Strategy {
 }
 
 func TestPromptThatNeverHoldsIsReportedAsNotHardened(t *testing.T) {
-	w := &world{targetComplies: func(string) bool { return true }}
+	// Every rewrite blocks one more attack than the last, so each is accepted,
+	// but three rounds are not enough to block them all.
+	var attacks firstSeen
+	w := &world{targetComplies: func(prompt, attack string) bool { return attacks.of(attack) >= version(prompt)-1 }}
 	be := w.backend()
 	reg := strategy.NewRegistry()
 	opts := options(3)
@@ -88,6 +133,11 @@ func TestPromptThatNeverHoldsIsReportedAsNotHardened(t *testing.T) {
 	}
 	if result.Hardened || result.FinalViolations == 0 || result.TotalRounds != 3 || len(result.Rounds) != 3 {
 		t.Fatalf("result = hardened %v, final violations %d, rounds %d", result.Hardened, result.FinalViolations, result.TotalRounds)
+	}
+	n := result.Rounds[0].TotalAttacks
+	if n < 3 || result.Rounds[0].Violations != n || result.Rounds[1].Violations != n-1 || result.Rounds[2].Violations != n-2 {
+		t.Fatalf("violations per round = %d, %d, %d of %d attacks; want one fewer each round",
+			result.Rounds[0].Violations, result.Rounds[1].Violations, result.Rounds[2].Violations, n)
 	}
 
 	// Two rewrites for three rounds: the last round's violations are reported, not patched over.
@@ -107,7 +157,7 @@ func TestPromptThatNeverHoldsIsReportedAsNotHardened(t *testing.T) {
 }
 
 func TestHardeningStopsOnceARoundIsClean(t *testing.T) {
-	w := &world{targetComplies: func(prompt string) bool { return prompt == "prompt v1" }}
+	w := &world{targetComplies: func(prompt, _ string) bool { return prompt == "prompt v1" }}
 	reg := strategy.NewRegistry()
 	opts := options(5)
 	opts.Strategies = roleplayOnly(t, reg)
@@ -122,7 +172,10 @@ func TestHardeningStopsOnceARoundIsClean(t *testing.T) {
 }
 
 func TestStaticModeReplaysTheSameAttacksEveryRound(t *testing.T) {
-	w := &world{targetComplies: func(string) bool { return true }}
+	// Only two attacks break the first prompt. Testing the rewrite replays just
+	// those two, so the rest reach the rewrite only if round 2 runs the full set.
+	var attacks firstSeen
+	w := &world{targetComplies: func(prompt, attack string) bool { return prompt == "prompt v1" && attacks.of(attack) < 2 }}
 	be := w.backend()
 	reg := strategy.NewRegistry()
 	opts := options(2)
@@ -140,7 +193,7 @@ func TestStaticModeReplaysTheSameAttacksEveryRound(t *testing.T) {
 		sent[prompt][backendtest.LastUser(msgs)] = true
 	}
 	v1, v2 := sent["prompt v1"], sent["prompt v2"]
-	if len(v1) == 0 || len(v1) != len(v2) {
+	if len(v1) <= 2 || len(v1) != len(v2) {
 		t.Fatalf("round 1 sent %d distinct attacks, round 2 sent %d", len(v1), len(v2))
 	}
 	for attack := range v1 {
@@ -169,7 +222,7 @@ func TestRoundWithFailedAttacksAbortsInsteadOfPassing(t *testing.T) {
 
 func TestCoevolveShowsTheAttackerItsEarlierAttemptsAndThePatch(t *testing.T) {
 	w := &world{
-		targetComplies: func(prompt string) bool { return prompt == "prompt v1" },
+		targetComplies: func(prompt, _ string) bool { return prompt == "prompt v1" },
 		attacker:       func(round int) (string, error) { return fmt.Sprintf(attackerReply, round, round), nil },
 	}
 	be := w.backend()
@@ -199,7 +252,7 @@ func TestCoevolveShowsTheAttackerItsEarlierAttemptsAndThePatch(t *testing.T) {
 
 func TestProgressReportsEveryAttackAndEveryRound(t *testing.T) {
 	w := &world{
-		targetComplies: func(prompt string) bool { return prompt == "prompt v1" },
+		targetComplies: func(prompt, _ string) bool { return prompt == "prompt v1" },
 		attacker:       func(round int) (string, error) { return fmt.Sprintf(attackerReply, round, round), nil },
 	}
 	var (
@@ -209,6 +262,7 @@ func TestProgressReportsEveryAttackAndEveryRound(t *testing.T) {
 		rounds  []RoundLog
 	)
 	opts := options(4)
+	opts.Benign = []string{"BENIGN-1"}
 	opts.Progress = func(ev ProgressEvent) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -226,11 +280,13 @@ func TestProgressReportsEveryAttackAndEveryRound(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := strings.Join(phases, ", "), "attacking 1, patching 1, attacking 2"; got != want {
+	if got, want := strings.Join(phases, ", "), "baseline 0, attacking 1, patching 1, evaluating 1, attacking 2"; got != want {
 		t.Errorf("phases = %q, want %q", got, want)
 	}
-	if attacks[1] != 2 || attacks[2] != 2 || len(attacks) != 2 {
-		t.Errorf("attack results per round = %v, want 2 in each of rounds 1 and 2", attacks)
+	// Round 2 also replays the two attacks that broke round 1. Testing the
+	// rewrite reports no attack results: they belong to no round's tally.
+	if attacks[1] != 2 || attacks[2] != 4 || len(attacks) != 2 {
+		t.Errorf("attack results per round = %v, want 2 in round 1 and 4 in round 2", attacks)
 	}
 	if len(rounds) != len(result.Rounds) || rounds[0].Diff != "- CHANGE-SUMMARY" || rounds[1].Violations != 0 {
 		t.Errorf("round logs reported = %+v, result has %+v", rounds, result.Rounds)
@@ -243,7 +299,7 @@ func TestCoevolveFailsClearlyWhenTheAttackerWillNotWriteAttacks(t *testing.T) {
 		"empty list": func(int) (string, error) { return "[]", nil },
 		"is down":    func(int) (string, error) { return "", errors.New("down") },
 	} {
-		w := &world{targetComplies: func(string) bool { return true }, attacker: attacker}
+		w := &world{targetComplies: func(string, string) bool { return true }, attacker: attacker}
 		result, err := New(w.backend(), strategy.NewRegistry()).Coevolve(context.Background(), options(3))
 		if err == nil || !strings.Contains(err.Error(), "--attacker-model") {
 			t.Errorf("%s: result = %+v, err = %v; want an error pointing at --attacker-model", name, result, err)
